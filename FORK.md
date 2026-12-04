@@ -15,7 +15,7 @@ or removes a divergence updates this file in the same pull request.
   built-in Tailscale client, and "Bump version to 0.5.12") are not merged.
 - **Fork created:** 2026-10-11. Last upstream sync: 2026-12-04 (`release/0.5.11`; the sync before, 2026-11-02, took
   `dev` to #1725, the changes of 0.5.10).
-- **Latest release:** `release/0.5.10-fork.1` (see **Releases**).
+- **Latest release:** `release/0.5.11-fork.1` (see **Releases**).
 
 ## Policy
 
@@ -854,6 +854,7 @@ upstream sync cannot start running in this fork unnoticed.
 | `release/0.5.9-fork.11` | `8f6c300` (`release/0.5.9` plus upstream `dev` to #1693) | `8f105e7c7d9b1fcccf9b5b7d2f406312aa0bfb64d3535ff1516f0785f0b1b2b1` | D01–D20     | D20: a picture of the screen with each approval request (`VideoGrabFrame`), BlitzKVM `5a422b0`, of `7d9fe9a`; 35,807,984 bytes; installed on the maintainer's device 2026-11-02 with the boot guard |
 | `release/0.5.10-fork.1` | `d646be8` (upstream `dev` to #1725, the changes of `release/0.5.10`) | `1e3c70b891bd06d6dbada61107373a3bce1a12744383216328dc540ca966fb2f` | D01–D21     | Upstream sync (Go 1.26.10, root certificates, Multipath TCP off) and D21 (no automatic updates), of `212cca1`, built as 0.5.10; 36,038,648 bytes; not installed (the maintainer's device runs upstream's 0.5.10) |
 | `release/0.5.10-fork.2` | `d646be8` (upstream `dev` to #1725, the changes of `release/0.5.10`) | `b723f8ab69ce8b9228724a3f6721ef1d778f27a2cbbcf2c94d198e16b989df5c` | D01–D21     | D20: the broker logs a timeline of each request at Info (never a secret or a password's length), tells the computer before the approvers, falls back to the relay for a quiet direct socket, keeps screen frames under 64 KiB; a Caps Lock stroke is held 150 ms; of `2e22de1`, built as 0.5.10; 36,096,144 bytes; installed on the maintainer's device (BlitzKVM 0.5.0 bundles it) |
+| `release/0.5.11-fork.1` | `1de15d1` (`release/0.5.11`, tagged on upstream `dev`) | `dcc9693d681d421fa3970b0f0ac9d3c1f4036b13d870c9c8b0f535c81d4530fc` | D01–D21     | Upstream sync to 0.5.11 (OS Services, wheel over HID-RPC upstream, idle sign-out, login rate limits); D15: clipboard text from OS Services stays out of the log; D20: the screen grab checks OS Services' video under its lock, no "typed" while the USB keyboard is off, overlapping secret writes keep their keys out of the logs; of `67b4268`, built as 0.5.11; 37,102,104 bytes; installed on the maintainer's device 2026-12-04, over Tailscale with the boot guard (BlitzKVM 0.5.1 bundles it) |
 
 Fork releases are tagged `release/<upstream version>-fork.<n>`, for example `release/0.5.10-fork.1`, where
 `<upstream version>` is the latest upstream release whose changes the merge base holds (upstream released 0.5.10
