@@ -460,6 +460,8 @@ It skips HTML comments and fenced code blocks.
   - `web.go`
   - `web_tls.go`
   - `web_guard_test.go`
+  - `web_metrics_auth_test.go`
+  - `web_session_timeout_test.go`
   - `ratelimit.go`
   - `local_auth_timeout.go`
   - `cloud.go`
@@ -531,6 +533,9 @@ It skips HTML comments and fenced code blocks.
     device's 32-bit `int`, a step count of 954437177 passed it for a one-byte body and the parser panicked
     (`makeslice: cap out of range`). A panic while handling a message is logged and the message dropped. The
     `fork-checks` workflow runs the fork's plain Go tests on linux/386 for the 32-bit cases.
+  - **Tests:** upstream's root package tests run on x86 since 0.5.11; those of `/metrics` and the idle sign-out that
+    run without a password address the device by IP (`guardedTestHost`), as the DNS rebinding guard refuses
+    httptest's `example.com`. The fork's `web_guard_test.go` and `stun_servers_test.go` run there too.
   - **Terminal:** the `terminal` channel's root shell runs only in developer mode. The web UI opens the channel with
     every session but shows the terminal only in developer mode, while the device started a shell for every session.
     The shell starts when the channel opens in developer mode, else with the first message once it is on (with the

@@ -12,6 +12,10 @@ import (
 const (
 	metricsTestPassword = "correct horse"
 	metricsTestToken    = "session-token"
+	// guardedTestHost addresses the device by IP: without a password the
+	// fork's DNS rebinding guard (FORK.md D15) refuses a public name such as
+	// httptest's example.com.
+	guardedTestHost = "192.168.1.40"
 )
 
 type metricsRequest struct {
@@ -44,6 +48,7 @@ func setupMetricsAuthTest(t *testing.T, authMode string) func(metricsRequest) *h
 	router := setupRouter()
 	return func(mr metricsRequest) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		req.Host = guardedTestHost
 		if mr.password != "" {
 			req.SetBasicAuth("prometheus", mr.password)
 		}
@@ -130,6 +135,7 @@ func TestMetricsBasicAuthOnDeviceWithoutPasswordDoesNotLockOutSetup(t *testing.T
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/device/setup", strings.NewReader("not json"))
+	req.Host = guardedTestHost
 	rec := httptest.NewRecorder()
 	setupRouter().ServeHTTP(rec, req)
 	expectStatus(t, rec, http.StatusBadRequest, "setup with an invalid body after the scrapes")

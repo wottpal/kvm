@@ -48,8 +48,9 @@ so the build image is built locally from `Dockerfile.build` (Go 1.26.10); rebuil
 | 32-bit tests, as `fork-checks` | the same container with `GOARCH=386 CGO_ENABLED=0 go test ./internal/hidrpc/ ./internal/webguard/ ./internal/redact/ ./internal/websecure/ ./internal/native/refresh/ ./internal/hostlink/` |
 | Divergence audit              | `git fetch upstream dev && python3 scripts/fork/audit_divergence.py` (`--staged` checks the index before a commit) |
 
-The root package's tests (`webrtc_test.go`, `stun_servers_test.go`, …) build for the device only; `go test ./...` on a
-host skips them.
+Since upstream 0.5.11 (#1786) the root package's tests build on linux/amd64 too, and CI's `build` job runs them with
+`-race`; only `video_pause_test.go` stays device-only. A test request to a device without a password must address it
+by IP (`guardedTestHost`): D15's DNS rebinding guard refuses httptest's `example.com`.
 
 **Release** (see FORK.md, **Releases**):
 
