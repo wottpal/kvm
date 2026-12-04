@@ -26,12 +26,12 @@ unless FORK.md says otherwise.
   with the generator versions in the generated files' headers (protoc 3.21.12, protoc-gen-go v1.36.11,
   protoc-gen-go-grpc v1.6.1). Never edit `third_party/blitzkvm-approval/` by hand: `scripts/fork/sync_approval.sh
   <blitzkvm checkout>` copies BlitzKVM's `approval/` module from a pushed commit, and CI compares the copy.
-- **Version.** Release builds use the latest upstream release whose changes the merge base holds (`VERSION=0.5.10`
+- **Version.** Release builds use the latest upstream release whose changes the merge base holds (`VERSION=0.5.11`
   now), never a `-dev` or other pre-release version, which sorts below the release.
 
 Do: `fix(video): keep the EDID when the app restarts (D08)` with FORK.md's D08 updated in the same commit.
 Don't: edit `ui/src/…`, add a config key, `git push --tags` (it pushes every local tag), or build
-`VERSION=0.5.10-dev`.
+`VERSION=0.5.11-dev`.
 
 ### Playbook
 
@@ -43,7 +43,7 @@ so the build image is built locally from `Dockerfile.build` (Go 1.26.10); rebuil
 | Set up a clone                | FORK.md, **Procedures › Set up a clone** (adds `upstream` without tags and with pushing disabled)             |
 | Build image                   | `DOCKER_BUILD_TAG=jetkvm-buildkit:go1.26.10 bash -c 'source scripts/build_utils.sh && build_docker_image'`    |
 | Web UI, embedded by `go:embed` | `nvm use "$(cat ui/.nvmrc)" && make frontend` (Node 22)                                                       |
-| Release binary                | `make build_release VERSION=0.5.10 DOCKER_BUILD_TAG=jetkvm-buildkit:go1.26.10` → `bin/jetkvm_app`            |
+| Release binary                | `make build_release VERSION=0.5.11 DOCKER_BUILD_TAG=jetkvm-buildkit:go1.26.10` → `bin/jetkvm_app`            |
 | Vet and test, as CI's `build` | `docker run --rm --platform linux/amd64 --entrypoint sh -v "$PWD":/src -w /src -e GOFLAGS=-buildvcs=false jetkvm-buildkit:go1.26.10 -c 'go vet ./... && go test ./...'` |
 | 32-bit tests, as `fork-checks` | the same container with `GOARCH=386 CGO_ENABLED=0 go test ./internal/hidrpc/ ./internal/webguard/ ./internal/redact/ ./internal/websecure/ ./internal/native/refresh/ ./internal/hostlink/` |
 | Divergence audit              | `git fetch upstream dev && python3 scripts/fork/audit_divergence.py` (`--staged` checks the index before a commit) |

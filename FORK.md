@@ -9,11 +9,12 @@ or removes a divergence updates this file in the same pull request.
 ## Base
 
 - **Upstream:** [jetkvm/kvm](https://github.com/jetkvm/kvm), branch `dev`
-- **Merge base:** `d646be873a136f1d7c2ec743e6fe826e43c65b30` (upstream `dev` up to "build: allow releasing from a
-  branch other than dev" (#1725), 2026-10-30). It holds every change of upstream's `release/0.5.10` but its version
-  bump: upstream released 0.5.10 from a branch, `release-0.5.10`, as `release/0.5.9` plus #1723–#1725 and #1639
-  picked from `dev`.
-- **Fork created:** 2026-10-11. Last upstream sync: 2026-11-02 (`dev` to #1725).
+- **Merge base:** `1de15d1c061e17007cb3bad9c0d490b803eef2bc`, upstream's tag `release/0.5.11` ("fix(auth): keep
+  the logged-out reason when the signaling reconnect comes first" (#1830), 2026-12-03). Upstream tagged 0.5.11 on
+  `dev` itself, so the merge base is upstream `dev` up to that commit; the two `dev` commits after it (#1798, the
+  built-in Tailscale client, and "Bump version to 0.5.12") are not merged.
+- **Fork created:** 2026-10-11. Last upstream sync: 2026-12-04 (`release/0.5.11`; the sync before, 2026-11-02, took
+  `dev` to #1725, the changes of 0.5.10).
 - **Latest release:** `release/0.5.10-fork.1` (see **Releases**).
 
 ## Policy
@@ -109,8 +110,8 @@ It skips HTML comments and fenced code blocks.
   - `internal/native/cgo/ctrl.h`
   - `internal/native/cgo/video.c`
   - `internal/native/cgo/video.h`
-  - `internal/native/cgo_linux.go`
-  - `internal/native/cgo_notlinux.go`
+  - `internal/native/cgo_linux_arm.go`
+  - `internal/native/cgo_other.go`
   - `internal/native/empty.go`
   - `internal/native/grpc_clientmethods.go`
   - `internal/native/grpc_servermethods.go`
@@ -121,7 +122,8 @@ It skips HTML comments and fenced code blocks.
   - `internal/native/proto/native.pb.go`
   - `internal/native/proto/native_grpc.pb.go`
 - **What:** the encoder sends an IDR frame when a client asks for one:
-  - on RTCP PLI or FIR from the browser or app (upstream reads RTCP only to drain it);
+  - on RTCP PLI or FIR from the browser or app (upstream, since 0.5.11, passes PLI/FIR only to OS Services'
+    sender, which the fork still does too);
   - when a WebRTC session reaches `connected`, since a handoff joins a running encoder and the first IDR may beat
     DTLS;
   - through the JSON-RPC method `requestKeyframe` (no parameters, returns `null`).
@@ -175,8 +177,8 @@ It skips HTML comments and fenced code blocks.
   - `internal/native/cgo/ctrl.c`
   - `internal/native/cgo/ctrl.h`
   - `internal/native/cgo/video.c`
-  - `internal/native/cgo_linux.go`
-  - `internal/native/cgo_notlinux.go`
+  - `internal/native/cgo_linux_arm.go`
+  - `internal/native/cgo_other.go`
   - `internal/native/empty.go`
   - `internal/native/encoder_params.go`
   - `internal/native/grpc_clientmethods.go`
@@ -224,7 +226,7 @@ It skips HTML comments and fenced code blocks.
   - `webrtc.go`
   - `internal/native/cgo/ctrl.h`
   - `internal/native/cgo/video.c`
-  - `internal/native/cgo_linux.go`
+  - `internal/native/cgo_linux_arm.go`
   - `internal/native/encoder_params.go`
   - `internal/native/proxy.go`
   - `internal/native/proto/native.proto`
@@ -304,6 +306,8 @@ It skips HTML comments and fenced code blocks.
 - **What:** the three capture buffers hold 8 MiB each instead of upstream's 1920×1080×3 bytes, so modes up to 4.19
   megapixels at 2 bytes per pixel (YUYV) capture, e.g. 3008×1268 or 2560×1600. `getVideoEncoderParams` reports the size
   as `captureMaxBytes`. A mode that does not fit logs its size against the buffers' instead of a bare failure.
+  Upstream's own checks against the buffer size (0.5.11, #1769: a frame larger than a buffer is not captured, and the
+  format detection reports such a signal as `out_of_range`) use the fork's 8 MiB (`input_buffer_size`).
 - **Why:** the TC358749's driver runs the CSI link at 109.7 Mpx/s for modes of 33 Hz or less (745 Mbit/s a lane above,
   438.75 at or below). A pixel clock just under that rate drains each line about as fast as it arrives, so any width up to
   the bridge's 4000-pixel lines streams, where the fast link stops near 2500 pixels. The BlitzKVM app uses this to
@@ -325,7 +329,9 @@ It skips HTML comments and fenced code blocks.
   (I-frames encode ~2 ms faster than P-frames), plus 2 ms. The frame then leaves the encoder about when its capture ends,
   instead of one encode time later. A dequeued buffer that is not the predicted one goes the normal way, logged.
   `JETKVM_EARLY_SUBMIT_US` overrides the offset (0 turns it off). `JETKVM_TIMING=1` logs capture, frame start → bitstream,
-  handoff, sizes and the encode times and offset every 2 s. The frame's PTS is now its start time.
+  handoff, sizes and the encode times and offset every 2 s. The frame's PTS is now its start time (VICAP's capture
+  timestamp, `CLOCK_MONOTONIC`); since upstream 0.5.11 (#1774) that PTS also sets the frame's RTP timestamp, where
+  upstream uses the time its capture loop dequeued the frame.
 - **Why:** on the RV1106 the encoder takes about as long as a frame (15.2 ms at 2400×1012), and it only started once the
   frame was complete. Measured on a Mac host: frame start → bitstream 31.9 → 19.9 ms at 2400×1012@60 and 10.6 ms at
   1280×720@120; key press → screen 89 → 76 ms, pointer 67 → 50 ms (full screen, 40 samples each). A tear probe (frame
@@ -333,22 +339,25 @@ It skips HTML comments and fenced code blocks.
   keyframe every 0.5 s; tearing starts ~1.3 ms below the automatic offset (P-frames ~2 ms below).
 - **Remove when:** never (the hardware path, an ISP/DVBM wrap, needs device-tree changes outside this fork).
 
-### D12 — Wheel reports over HID-RPC
+### D12 — Wheel reports over HID-RPC, and the firmware feature list
 
 - **Since:** 2026-10-13
 - **Kind:** feature
-- **Upstream:** not proposed
+- **Upstream:** the wheel: [jetkvm/kvm#1462](https://github.com/jetkvm/kvm/pull/1462) (merged, in 0.5.11); the
+  feature list: fork-only
 - **Files:**
-  - `hidrpc.go`
-  - `internal/hidrpc/message.go`
   - `jsonrpc.go`
-- **What:** HID-RPC message 0x04 (vertical, horizontal wheel step; one byte is vertical only) goes to the pointer's queue
-  and the wheel report. The `getFirmwareFeatures` RPC lists the fork's protocol additions (`hidrpcWheel`), so a client uses
-  them only where they exist. Upstream defines 0x04 but never handles it.
+- **What:** the `getFirmwareFeatures` RPC lists the fork's protocol additions, so a client uses them only where they
+  exist; `hidrpcWheel` says that HID-RPC message 0x04 (wheel step: vertical, then horizontal, one signed byte each)
+  goes to the pointer's queue and the wheel report.
+  - Since upstream 0.5.11 (#1462) upstream handles 0x04 itself, with the same two bytes, and the fork uses its
+    handler; the fork's took a one-byte report (vertical only) too, which no client sends. Upstream also removed the
+    JSON-RPC `wheelReport`, so a client of stock 0.5.11 must use 0x04 although it gets no feature list.
 - **Why:** wheel steps went over JSON-RPC: each one a goroutine, JSON parsing and a reply on the single core, and no
   order between steps or against pointer moves. Single steps measured the same to the screen on a Mac host (83 ms
   either way, full screen); the gain is order and device CPU while scrolling fast.
-- **Remove when:** upstream handles wheel reports over HID-RPC.
+- **Remove when:** never for the feature list (the other divergences' clients read it); `hidrpcWheel` stays listed for
+  clients that tell fork builds from stock firmware before 0.5.11 by it.
 
 ### D13 — Client-driven region refresh
 
@@ -360,8 +369,8 @@ It skips HTML comments and fenced code blocks.
   - `internal/native/cgo/ctrl.c`
   - `internal/native/cgo/ctrl.h`
   - `internal/native/cgo/video.c`
-  - `internal/native/cgo_linux.go`
-  - `internal/native/cgo_notlinux.go`
+  - `internal/native/cgo_linux_arm.go`
+  - `internal/native/cgo_other.go`
   - `internal/native/empty.go`
   - `internal/native/encoder_params.go`
   - `internal/native/grpc_clientmethods.go`
@@ -426,7 +435,9 @@ It skips HTML comments and fenced code blocks.
     track is a `TrackLocalStaticRTP` with the fork's packetization: the RTP timestamp advances one frame per frame
     read, the marker bit starts each talkspurt, and sequence numbers stay continuous, so receivers see a timestamp
     jump rather than loss (RFC 3551, RFC 7587). A gap longer than ALSA's 80 ms buffer (the host stopped streaming,
-    or an overrun) moves the timestamp on by the time that passed and starts a new talkspurt.
+    or an overrun) moves the timestamp on by the time that passed and starts a new talkspurt. Upstream 0.5.11 (#1774)
+    added a similar step for its sample track (`rtpclock.SilenceGap`, after 100 ms); the fork's packetization keeps
+    its own.
   - libopus 1.5.2 (release tarball, SHA-256 pinned) is fetched and built by the native CMake build: static, float
     with `OPUS_FLOAT_APPROX`, `-mcpu=cortex-a7`, NEON detected at run time. It installs `lib/libopus.a` and
     `include/opus/`, which `internal/audio` links on the device (`linux && arm && cgo`); other builds, such as CI's
@@ -449,6 +460,8 @@ It skips HTML comments and fenced code blocks.
   - `web.go`
   - `web_tls.go`
   - `web_guard_test.go`
+  - `ratelimit.go`
+  - `local_auth_timeout.go`
   - `cloud.go`
   - `hidrpc.go`
   - `jsonrpc.go`
@@ -484,17 +497,21 @@ It skips HTML comments and fenced code blocks.
     Tailscale's `.ts.net`. Any other `Host` gets a 403 that says so; a rebinding page uses a public name. Other
     single-label names are refused, as a resolver may complete them with a search domain. Native clients are held to
     the same names: Firefox lets a rebinding page set its own User-Agent, so a request cannot prove it is not a
-    browser. In password mode a rebinding page still reaches what needs no login: the login (whose failures lock out
-    the user's own address), `/device/status` and `/metrics`. The host names are looked up only for a `Host` that is
+    browser. In password mode a rebinding page still reaches what needs no login: the login and the Basic auth of
+    `/metrics` (whose failures lock out the user's own address; upstream requires a login for `/metrics` since 0.5.11,
+    #1772) and `/device/status`. The host names are looked up only for a `Host` that is
     neither an address nor a local name, and the host name setter now takes the lock its getters take. A reverse
     proxy over plain HTTP must pass the browser's `Host` (nginx: `proxy_set_header Host $host`): browsers send no
     `Sec-Fetch-Site` there, so with a rewritten `Host` the `Origin` check refuses POSTs and signaling. Rejected
     requests are logged at info level, as a page can send them in a loop.
   - **Session cookie:** `SameSite=Strict`. Not `Secure` over HTTPS: the device keeps answering plain HTTP, and a
-    browser would then refuse the HTTP login's cookie. The token is compared in constant time.
-  - **Password checks** (login, the Basic auth of `/developer/`, and changing or turning off the password; the last
-    three now count against the login's rate limit) run one at a time: the limit is checked before and recorded after
-    bcrypt, so parallel attempts all passed it.
+    browser would then refuse the HTTP login's cookie. The token is compared in constant time, also by upstream's
+    idle sign-out (0.5.11, #1788: `local_auth_timeout.go`).
+  - **Password checks** run one at a time: the limit is checked before and recorded after bcrypt, so parallel
+    attempts all passed it. Upstream 0.5.11 (#1773) gave the login, the Basic auth of `/metrics` and of `/developer/`
+    one rate-limited check (`checkPassword` in `ratelimit.go`), which the fork serialises. The fork also counts
+    changing or turning off the password against that limit (`passwordAccepted`); upstream leaves them out, so that a
+    session's mistyped old password can't lock its address out of the login.
   - **Secrets out of logs:** the Google ID token of a cloud session request; JSON-RPC parameters, with password,
     passphrase, PSK, secret, token, private-key and OIDC values and the credentials in URLs masked
     (`internal/redact`; they reached the app log with every failing call, e.g. the MQTT password or the TLS private
@@ -614,7 +631,7 @@ It skips HTML comments and fenced code blocks.
   - `jsonrpc.go`
   - `internal/native/cgo/ctrl.h`
   - `internal/native/cgo/video.c`
-  - `internal/native/cgo_linux.go`
+  - `internal/native/cgo_linux_arm.go`
   - `internal/native/encoder_params.go`
   - `internal/native/encoder_params_test.go`
   - `internal/native/proto/native.proto`
@@ -653,7 +670,9 @@ It skips HTML comments and fenced code blocks.
   at most. Anything else is ignored: TURN (it relays, and takes credentials), and `stuns:`, which this pion doesn't
   gather over TLS. The device then also offers its public address
   (server-reflexive candidates). Listed as `stunServers` by `getFirmwareFeatures`. A request that names none gets
-  what upstream gives a local session: no STUN servers.
+  what upstream gives a local session: no STUN servers. Since upstream 0.5.11 (#1807) a local session reached through
+  an IPv4 address that isn't the device's own (1:1 NAT) also gets a server-reflexive candidate with that address; the
+  rule appends, so pion still gathers from the STUN servers.
 - **Why:** with Tailscale on the device, the device's single core encrypts every packet of a session over the
   tailnet (about 1.1 ms of CPU each), which caps the picture near 2.5 Mbit/s, and Tailscale may relay it through
   DERP besides. When BlitzKVM reaches the device that way, it names public STUN servers so ICE can find a direct UDP
@@ -676,8 +695,8 @@ It skips HTML comments and fenced code blocks.
   - `internal/native/cgo/ctrl.h`
   - `internal/native/video.go`
   - `internal/native/interface.go`
-  - `internal/native/cgo_linux.go`
-  - `internal/native/cgo_notlinux.go`
+  - `internal/native/cgo_linux_arm.go`
+  - `internal/native/cgo_other.go`
   - `internal/native/empty.go`
   - `internal/native/proxy.go`
   - `internal/native/grpc_clientmethods.go`
@@ -769,6 +788,8 @@ It skips HTML comments and fenced code blocks.
   - The setting keeps its saved value: the web UI still shows and saves it (the fork doesn't change the UI), and stock
     firmware honors it again after a rollback.
   - System (rootfs) updates no longer install by themselves either; a manual update brings them, with upstream's app.
+  - OS Services (upstream 0.5.11, off by default) updates the OS Services app on the computer by itself while the
+    setting is on; that is the computer's software, not the device's, and stays as upstream has it.
   - Listed as `noAutoUpdate` by `getFirmwareFeatures`.
 - **Why:** fork builds carry upstream's version, so with auto-update on (the default) the device installed the next
   upstream release over the fork: upstream's 0.5.10 (published 2026-11-02) replaced `release/0.5.9-fork.11` on the
@@ -812,9 +833,9 @@ upstream sync cannot start running in this fork unnoticed.
 | `release/0.5.10-fork.1` | `d646be8` (upstream `dev` to #1725, the changes of `release/0.5.10`) | `1e3c70b891bd06d6dbada61107373a3bce1a12744383216328dc540ca966fb2f` | D01–D21     | Upstream sync (Go 1.26.10, root certificates, Multipath TCP off) and D21 (no automatic updates), of `212cca1`, built as 0.5.10; 36,038,648 bytes; not installed (the maintainer's device runs upstream's 0.5.10) |
 
 Fork releases are tagged `release/<upstream version>-fork.<n>`, for example `release/0.5.10-fork.1`, where
-`<upstream version>` is the latest upstream release whose changes the merge base holds (upstream releases from a
-branch since 0.5.10, so its tag need not be in `dev`). The binary itself is built with that version
-(`make build_release VERSION=0.5.10`): a `-dev` or other pre-release version sorts below the release, and the web UI
+`<upstream version>` is the latest upstream release whose changes the merge base holds (upstream released 0.5.10
+from a branch, so a release tag need not be in `dev`; 0.5.11 is tagged on `dev`). The binary itself is built with that version
+(`make build_release VERSION=0.5.11`): a `-dev` or other pre-release version sorts below the release, and the web UI
 would offer the release as an update. Builds before `release/0.5.10-fork.1` update themselves: with auto-update on, the
 next upstream release replaced them (D21).
 
@@ -836,7 +857,7 @@ On Apple silicon with Docker or OrbStack:
 ```sh
 bash -c 'source scripts/build_utils.sh && build_docker_image'   # linux/amd64 buildkit image (Rosetta)
 nvm use "$(cat ui/.nvmrc)" && make frontend                      # Node 22, embedded via go:embed
-make build_release VERSION=0.5.10                                # bin/jetkvm_app, ARM uClibc
+make build_release VERSION=0.5.11                                # bin/jetkvm_app, ARM uClibc
 ```
 
 `ghcr.io/jetkvm/buildkit` refuses anonymous pulls, so the image is built locally from `Dockerfile.build` (Go 1.26.10
@@ -873,6 +894,16 @@ copy files with `ssh ... "cat > file" < file`.
 3. Review every change under `.github/workflows/` and add new workflows to the inventory.
 4. Update **Base**, the upstream status of each divergence, and remove divergences that upstream has shipped. Open a
    pull request and merge it with a merge commit; squashing a sync loses the merge base.
+5. Look past the conflicts: new upstream code can bypass a divergence without touching its lines. Learned in the
+   0.5.11 sync:
+   - Input: every keyboard and pointer write of the session must go through `rpcHidReport` (D20's hold), and nothing
+     the approval broker types may reach a log or a buffer a session can read (upstream's timing log did).
+   - USB gadget: a new function declares its IN endpoints (`inEndpoints`), and its `order` must not equal the host
+     link's; the RV1106 controller has 9 IN endpoints (D17).
+   - Video: whatever starts the hardware capture must respect a new owner of the display (OS Services' video, D20's
+     screen grab).
+   - Tests: upstream's root package tests run on x86 in `build.yml` since 0.5.11; an `httptest` request without a
+     password must address the device by IP, or D15's DNS rebinding guard answers 403.
 
 ## Rollback notes
 
