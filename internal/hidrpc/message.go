@@ -44,6 +44,11 @@ func (m *Message) String() string {
 			return fmt.Sprintf("MouseReport{Malformed: %v}", m.d)
 		}
 		return fmt.Sprintf("MouseReport{DX: %d, DY: %d, Button: %d}", m.d[0], m.d[1], m.d[2])
+	case TypeWheelReport:
+		if len(m.d) < 2 {
+			return fmt.Sprintf("WheelReport{Malformed: %v}", m.d)
+		}
+		return fmt.Sprintf("WheelReport{DeltaY: %d, DeltaX: %d}", int8(m.d[0]), int8(m.d[1]))
 	case TypeKeypressKeepAliveReport:
 		return "KeypressKeepAliveReport"
 	case TypeKeyboardMacroReport:
@@ -202,23 +207,26 @@ func (m *Message) MouseReport() (MouseReport, error) {
 	}, nil
 }
 
-// WheelReport is a wheel step: vertical, then horizontal (D12). A
-// one-byte report is vertical only.
+// WheelReport ..
 type WheelReport struct {
-	WheelY int8
-	WheelX int8
+	DeltaY int8
+	DeltaX int8
 }
 
 // WheelReport returns the wheel report from the message.
 func (m *Message) WheelReport() (WheelReport, error) {
-	if m.t != TypeWheelReport || len(m.d) < 1 {
-		return WheelReport{}, fmt.Errorf("invalid wheel report: type %d, %d bytes", m.t, len(m.d))
+	if m.t != TypeWheelReport {
+		return WheelReport{}, fmt.Errorf("invalid message type: %d", m.t)
 	}
-	r := WheelReport{WheelY: int8(m.d[0])}
-	if len(m.d) > 1 {
-		r.WheelX = int8(m.d[1])
+
+	if len(m.d) != 2 {
+		return WheelReport{}, fmt.Errorf("invalid message length: %d", len(m.d))
 	}
-	return r, nil
+
+	return WheelReport{
+		DeltaY: int8(m.d[0]),
+		DeltaX: int8(m.d[1]),
+	}, nil
 }
 
 type KeyboardMacroState struct {

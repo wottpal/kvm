@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jetkvm/kvm/internal/sync"
+	"github.com/jetkvm/kvm/internal/timinglog"
 
 	"github.com/rs/xid"
 	"github.com/rs/zerolog"
@@ -26,7 +27,8 @@ var keyboardConfig = gadgetConfigItem{
 		"no_out_endpoint": "0",
 		"wakeup_on_write": "0",
 	},
-	reportDesc: keyboardReportDesc,
+	reportDesc:  keyboardReportDesc,
+	inEndpoints: 1,
 }
 
 var wakeHIDConfig = gadgetConfigItem{
@@ -41,7 +43,8 @@ var wakeHIDConfig = gadgetConfigItem{
 		"no_out_endpoint": "1",
 		"wakeup_on_write": "1",
 	},
-	reportDesc: wakeReportDesc,
+	reportDesc:  wakeReportDesc,
+	inEndpoints: 1,
 }
 
 var wakeReportDesc = []byte{
@@ -366,9 +369,17 @@ func (u *UsbGadget) openKeyboardHidFileLocked(forceReopen bool) error {
 		return nil
 	}
 
-	file, err := u.openWithTimeout("/dev/hidg0", os.O_RDWR, 0666, 3*time.Second)
+	if !u.enabledDevices.Keyboard {
+		return nil
+	}
+
+	path, err := u.hidDevicePath("keyboard")
 	if err != nil {
-		return fmt.Errorf("failed to open hidg0: %w", err)
+		return err
+	}
+	file, err := u.openWithTimeout(path, os.O_RDWR, 0666, 3*time.Second)
+	if err != nil {
+		return fmt.Errorf("failed to open %s: %w", path, err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -387,9 +398,13 @@ func (u *UsbGadget) openWakeHidFileLocked(forceReopen bool) error {
 		return nil
 	}
 
-	file, err := u.openWithTimeout("/dev/hidg3", os.O_WRONLY, 0666, 3*time.Second)
+	path, err := u.hidDevicePath("wake_hid")
 	if err != nil {
-		return fmt.Errorf("failed to open hidg3: %w", err)
+		return err
+	}
+	file, err := u.openWithTimeout(path, os.O_WRONLY, 0666, 3*time.Second)
+	if err != nil {
+		return fmt.Errorf("failed to open %s: %w", path, err)
 	}
 
 	u.wakeHidFile = file
@@ -471,15 +486,24 @@ func (u *UsbGadget) keyboardWriteHidFileLocked(modifier byte, keys []byte) error
 	u.keyboardLock.Lock()
 	defer unlockWithLog(&u.keyboardLock, u.log, "keyboardHidFile wrote")
 
+	if !u.enabledDevices.Keyboard {
+		return nil
+	}
+
 	if err := u.openKeyboardHidFileLocked(false); err != nil {
 		return err
 	}
 
-	_, err := u.writeWithTimeout(u.keyboardHidFile, append([]byte{modifier, 0x00}, keys[:hidKeyBufferSize]...))
+	report := append([]byte{modifier, 0x00}, keys[:hidKeyBufferSize]...)
+	n, err := u.writeWithTimeout(u.keyboardHidFile, report)
 	if err != nil {
-		u.logWithSuppression("keyboardWriteHidFile", 100, u.log, err, "failed to write to hidg0")
+		u.logWithSuppression("keyboardWriteHidFile", 100, u.log, err, "failed to write to the keyboard")
 		u.closeKeyboardHidFileLocked()
 		return err
+	}
+	// A write that timed out has no error and wrote no report.
+	if n == len(report) {
+		timinglog.Key(keys[0], time.Now())
 	}
 	u.resetLogSuppressionCounter("keyboardWriteHidFile")
 	return nil
@@ -498,7 +522,7 @@ func (u *UsbGadget) wakeWriteHidFile(report byte) error {
 
 	_, err := u.writeWithTimeout(u.wakeHidFile, []byte{report})
 	if err != nil {
-		u.logWithSuppression("wakeWriteHidFile", 100, u.log, err, "failed to write to hidg3")
+		u.logWithSuppression("wakeWriteHidFile", 100, u.log, err, "failed to write to the wake device")
 		u.closeWakeHidFileLocked()
 		return err
 	}
@@ -568,9 +592,9 @@ func (u *UsbGadget) keyboardReport(modifier byte, keys []byte, logKeys bool) err
 	err := u.keyboardWriteHidFileLocked(modifier, keys)
 	if err != nil && !IsHIDTemporarilyUnavailableError(err) {
 		if logKeys {
-			u.log.Warn().Uint8("modifier", modifier).Uints8("keys", keys).Msg("Could not write keyboard report to hidg0")
+			u.log.Warn().Uint8("modifier", modifier).Uints8("keys", keys).Msg("Could not write keyboard report")
 		} else {
-			u.log.Warn().Err(err).Msg("Could not write keyboard report to hidg0")
+			u.log.Warn().Err(err).Msg("Could not write keyboard report")
 		}
 	}
 	u.UpdateKeysDown(modifier, keys)

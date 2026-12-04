@@ -18,7 +18,8 @@ var absoluteMouseConfig = gadgetConfigItem{
 		"no_out_endpoint": "1",
 		"wakeup_on_write": "0",
 	},
-	reportDesc: absoluteMouseCombinedReportDesc,
+	reportDesc:  absoluteMouseCombinedReportDesc,
+	inEndpoints: 1,
 }
 
 var absoluteMouseCombinedReportDesc = []byte{
@@ -76,16 +77,19 @@ var absoluteMouseCombinedReportDesc = []byte{
 
 func (u *UsbGadget) absMouseWriteHidFile(data []byte) error {
 	if u.absMouseHidFile == nil {
-		var err error
-		u.absMouseHidFile, err = u.openWithTimeout("/dev/hidg1", os.O_RDWR, 0666, 3*time.Second)
+		path, err := u.hidDevicePath("absolute_mouse")
 		if err != nil {
-			return fmt.Errorf("failed to open hidg1: %w", err)
+			return err
+		}
+		u.absMouseHidFile, err = u.openWithTimeout(path, os.O_RDWR, 0666, 3*time.Second)
+		if err != nil {
+			return fmt.Errorf("failed to open %s: %w", path, err)
 		}
 	}
 
 	_, err := u.writeWithTimeout(u.absMouseHidFile, data)
 	if err != nil {
-		u.logWithSuppression("absMouseWriteHidFile", 100, u.log, err, "failed to write to hidg1")
+		u.logWithSuppression("absMouseWriteHidFile", 100, u.log, err, "failed to write to the absolute mouse")
 		u.absMouseHidFile.Close()
 		u.absMouseHidFile = nil
 		return err
@@ -109,6 +113,15 @@ func (u *UsbGadget) AbsMouseReport(x int, y int, buttons uint8) error {
 	u.absMouseLock.Lock()
 	defer u.absMouseLock.Unlock()
 
+	if err := u.absMouseReportLocked(x, y, buttons); err != nil {
+		return err
+	}
+
+	u.resetUserInputTime()
+	return nil
+}
+
+func (u *UsbGadget) absMouseReportLocked(x int, y int, buttons uint8) error {
 	err := u.absMouseWriteHidFile([]byte{
 		1,            // Report ID 1
 		buttons,      // Buttons
@@ -121,15 +134,31 @@ func (u *UsbGadget) AbsMouseReport(x int, y int, buttons uint8) error {
 		return err
 	}
 
+	u.absMouseButtons, u.absMouseX, u.absMouseY = buttons, x, y
 	if pressed := buttons != 0; pressed != u.absMousePressed {
 		u.absMousePressed = pressed
 		updateHidHandover(func(h *hidHandover) {
 			h.AbsPressed, h.AbsX, h.AbsY = pressed, x, y
 		})
 	}
-
-	u.resetUserInputTime()
 	return nil
+}
+
+func (u *UsbGadget) releaseAbsMouseButtons() error {
+	u.hidLifecycle.RLock()
+	defer u.hidLifecycle.RUnlock()
+
+	if !u.enabledDevices.AbsoluteMouse {
+		return nil
+	}
+
+	u.absMouseLock.Lock()
+	defer u.absMouseLock.Unlock()
+
+	if u.absMouseButtons == 0 {
+		return nil
+	}
+	return u.absMouseReportLocked(u.absMouseX, u.absMouseY, 0)
 }
 
 func (u *UsbGadget) AbsMouseWheelReport(wheelY int8, wheelX int8) error {

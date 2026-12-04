@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/pprof"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,7 +28,7 @@ import (
 	"github.com/jetkvm/kvm/internal/diagnostics"
 	"github.com/jetkvm/kvm/internal/logging"
 	"github.com/jetkvm/kvm/internal/supervisor"
-	"github.com/jetkvm/kvm/internal/sync"
+	"github.com/jetkvm/kvm/internal/timinglog"
 	"github.com/jetkvm/kvm/internal/webguard"
 	"github.com/pion/webrtc/v4"
 	"github.com/prometheus/client_golang/prometheus"
@@ -181,7 +181,9 @@ func setupRouter() *gin.Engine {
 	r.POST("/device/setup", handleSetup)
 
 	// A Prometheus metrics endpoint.
-	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+	// Requires auth (cookie or basic auth) when password mode is enabled,
+	// open when localAuthMode is noPassword (consistent with other endpoints).
+	r.GET("/metrics", metricsAuthMiddleware(), gin.WrapH(promhttp.Handler()))
 
 	// Developer mode protected routes
 	developerModeRouter := r.Group("/developer/")
@@ -208,7 +210,8 @@ func setupRouter() *gin.Engine {
 	protected := r.Group("/")
 	protected.Use(protectedMiddleware())
 	{
-		protected.GET("/webrtc/signaling/client", handleLocalWebRTCSignal)
+		protected.GET(localSignalingPath, handleLocalWebRTCSignal)
+		protected.GET("/webrtc/stats", handleWebRTCStats)
 		protected.POST("/cloud/register", handleCloudRegister)
 		protected.GET("/cloud/state", handleCloudState)
 		protected.GET("/device", handleDevice)
@@ -235,6 +238,8 @@ func setupRouter() *gin.Engine {
 
 	return r
 }
+
+const localSignalingPath = "/webrtc/signaling/client"
 
 // TODO: support multiple sessions?
 var currentSession *Session
@@ -290,10 +295,41 @@ func handleLocalWebRTCSignal(c *gin.Context) {
 		return
 	}
 
-	err = handleWebRTCSignalWsMessages(wsCon, false, source, connectionID, &scopedLogger)
+	localAuthToken, _ := c.Cookie("authToken")
+	externalIP := externalIPFromHost(c.Request.Host, ownIPAddrs())
+	err = handleWebRTCSignalWsMessages(wsCon, false, source, connectionID, localAuthToken, externalIP, &scopedLogger)
 	if err != nil {
 		scopedLogger.Warn().Err(err).Msg("websocket session ended with error")
 	}
+}
+
+func ownIPAddrs() []netip.Addr {
+	ifaceAddrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	addrs := make([]netip.Addr, 0, len(ifaceAddrs))
+	for _, ifaceAddr := range ifaceAddrs {
+		ipNet, ok := ifaceAddr.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if addr, ok := netip.AddrFromSlice(ipNet.IP); ok {
+			addrs = append(addrs, addr.Unmap())
+		}
+	}
+	return addrs
+}
+
+func externalIPFromHost(host string, ownAddrs []netip.Addr) string {
+	if hostOnly, _, err := net.SplitHostPort(host); err == nil {
+		host = hostOnly
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || !addr.Is4() || len(ownAddrs) == 0 || slices.Contains(ownAddrs, addr) {
+		return ""
+	}
+	return addr.String()
 }
 
 func handleWebRTCSignalWsMessages(
@@ -301,6 +337,8 @@ func handleWebRTCSignalWsMessages(
 	isCloudConnection bool,
 	source string,
 	connectionID string,
+	localAuthToken string,
+	localExternalIP string,
 	scopedLogger *zerolog.Logger,
 ) error {
 	runCtx, cancelRun := context.WithCancel(context.Background())
@@ -420,11 +458,19 @@ func handleWebRTCSignalWsMessages(
 
 		if message.Type == "offer" {
 			l.Info().Msg("new session request received")
+			if !isCloudConnection && !localSignalingTokenValid(localAuthToken) {
+				l.Info().Msg("local login of this signaling connection is not valid, closing it")
+				_ = wsCon.Close(signalingStatusSessionExpired, "session expired")
+				return nil
+			}
 			var req WebRTCSessionRequest
 			err = json.Unmarshal(message.Data, &req)
 			if err != nil {
 				l.Warn().Str("error", err.Error()).Msg("unable to parse session request data")
 				continue
+			}
+			if !isCloudConnection {
+				req.IP = localExternalIP
 			}
 
 			if req.OidcGoogle != "" {
@@ -475,10 +521,8 @@ func handleLogin(c *gin.Context) {
 		return
 	}
 
-	// Check rate limit before processing; a locked-out address does not
-	// queue for the password check (D15).
 	if allowed, retryAfter := passwordRateLimiter.IsAllowed(c.ClientIP()); !allowed {
-		abortTooManyAttempts(c, retryAfter)
+		sendTooManyAttemptsThenAbort(c, retryAfter)
 		return
 	}
 
@@ -493,7 +537,8 @@ func handleLogin(c *gin.Context) {
 		return
 	}
 
-	config.LocalAuthToken = uuid.New().String()
+	token := uuid.New().String()
+	setLocalAuthToken(token)
 
 	if err := SaveConfig(); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save configuration"})
@@ -501,13 +546,13 @@ func handleLogin(c *gin.Context) {
 	}
 
 	// Set the cookie
-	setAuthCookie(c, config.LocalAuthToken, authTokenMaxAge)
+	setAuthCookie(c, token, authTokenMaxAge)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Login successful"})
 }
 
 func handleLogout(c *gin.Context) {
-	config.LocalAuthToken = ""
+	setLocalAuthToken("")
 	if err := SaveConfig(); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save configuration"})
 		return
@@ -525,64 +570,37 @@ func protectedMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		authToken, err := c.Cookie("authToken")
-		if err != nil || authToken == "" ||
-			subtle.ConstantTimeCompare([]byte(authToken), []byte(config.LocalAuthToken)) != 1 {
+		switch checkLocalAuthCookie(c) {
+		case localAuthCookieExpired:
+			sendSessionExpiredThenAbort(c)
+			return
+		case localAuthCookieInvalid:
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
 			c.Abort()
 			return
 		}
 
+		if c.FullPath() != localSignalingPath {
+			recordLocalAuthActivity()
+		}
 		c.Next()
 	}
 }
 
-// passwordCheckMu runs password checks one at a time (D15). The rate limit
-// checks before and records after the bcrypt comparison, so attempts sent in
-// parallel would all pass it before the first failure is recorded, and their
-// bcrypt runs would saturate the CPU.
-var passwordCheckMu sync.Mutex
-
 // passwordAccepted checks password for the login, the Basic auth of
-// /developer/ and the password changes, under the login's rate limit (D15).
-// It answers c with 429, or 401 and wrongPassword, when the check fails.
+// /developer/ and the password changes, under the login's rate limit (D15:
+// upstream's checkPassword leaves the password changes out of it). It answers
+// c with 429, or 401 and wrongPassword, when the check fails.
 func passwordAccepted(c *gin.Context, password, wrongPassword string) bool {
-	ok, retryAfter := checkPassword(c.ClientIP(), password)
-	switch {
-	case ok:
+	switch result, retryAfter := checkPassword(c, password); result {
+	case passwordCorrect:
 		return true
-	case retryAfter > 0:
-		abortTooManyAttempts(c, retryAfter)
+	case passwordLockedOut:
+		sendTooManyAttemptsThenAbort(c, retryAfter)
 	default:
 		sendErrorJsonThenAbort(c, http.StatusUnauthorized, wrongPassword)
 	}
 	return false
-}
-
-// abortTooManyAttempts answers a request from an address the rate limit
-// locked out.
-func abortTooManyAttempts(c *gin.Context, retryAfter int) {
-	c.Header("Retry-After", fmt.Sprintf("%d", retryAfter))
-	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
-		"error":       "Too many failed attempts. Please try again later.",
-		"retry_after": retryAfter,
-	})
-}
-
-// checkPassword compares password with the stored hash under the per-address
-// rate limit. retryAfter is non-zero, in seconds, when ip is locked out.
-func checkPassword(ip, password string) (ok bool, retryAfter int) {
-	passwordCheckMu.Lock()
-	defer passwordCheckMu.Unlock()
-	if allowed, retry := passwordRateLimiter.IsAllowed(ip); !allowed {
-		return false, retry
-	}
-	if err := bcrypt.CompareHashAndPassword([]byte(config.HashedPassword), []byte(password)); err != nil {
-		passwordRateLimiter.RecordFailure(ip)
-		return false, 0
-	}
-	passwordRateLimiter.RecordSuccess(ip)
-	return true, 0
 }
 
 // setAuthCookie sets the session cookie, or clears it with maxAge -1.
@@ -641,6 +659,41 @@ func sendErrorJsonThenAbort(c *gin.Context, status int, message string) {
 	c.Abort()
 }
 
+// metricsAuthMiddleware authenticates the /metrics endpoint using either the
+// session cookie or HTTP basic auth (for Prometheus scrape configs). When
+// localAuthMode is noPassword, all requests are allowed through — consistent
+// with every other endpoint on the device.
+func metricsAuthMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if config.LocalAuthMode == "noPassword" {
+			c.Next()
+			return
+		}
+
+		if checkLocalAuthCookie(c) == localAuthCookieValid {
+			c.Next()
+			return
+		}
+
+		// Fall back to basic auth (Prometheus scraper)
+		_, password, ok := c.Request.BasicAuth()
+		if ok {
+			switch result, retryAfter := checkPassword(c, password); result {
+			case passwordLockedOut:
+				sendTooManyAttemptsThenAbort(c, retryAfter)
+				return
+			case passwordCorrect:
+				c.Next()
+				return
+			}
+		}
+
+		c.Header("WWW-Authenticate", `Basic realm="JetKVM Metrics"`)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		c.Abort()
+	}
+}
+
 func basicAuthProtectedMiddleware(requireDeveloperMode bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if requireDeveloperMode {
@@ -669,7 +722,6 @@ func basicAuthProtectedMiddleware(requireDeveloperMode bool) gin.HandlerFunc {
 			return
 		}
 
-		// The login's rate limit covers these password checks too (D15).
 		if !passwordAccepted(c, password, "Invalid password") {
 			return
 		}
@@ -704,16 +756,36 @@ func getBindAddress(listenPort int) string {
 	return bindAddress
 }
 
+const webReadHeaderTimeout = 10 * time.Second
+
 func RunWebServer() {
 	r := setupRouter()
+	go runLocalAuthExpirySweeper()
 
 	// Determine the binding address based on the config
 	bindAddress := getBindAddress(80) // default port
 
 	logger.Info().Str("bindAddress", bindAddress).Bool("loopbackOnly", config.LocalLoopbackOnly).Msg("Starting web server")
-	if err := r.Run(bindAddress); err != nil {
+	server := &http.Server{
+		Addr:              bindAddress,
+		Handler:           r.Handler(),
+		ReadHeaderTimeout: webReadHeaderTimeout,
+	}
+	if err := server.ListenAndServe(); err != nil {
 		panic(err)
 	}
+}
+
+// handleWebRTCStats answers the timing log (internal/timinglog) for
+// timing=<action>: "start" starts an empty log first, "stop" stops the log
+// first, and each other action only reads.
+func handleWebRTCStats(c *gin.Context) {
+	action, ok := c.GetQuery("timing")
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "the timing query is required"})
+		return
+	}
+	c.JSON(http.StatusOK, timinglog.Answer(action))
 }
 
 func handleDevice(c *gin.Context) {
@@ -763,7 +835,8 @@ func handleCreatePassword(c *gin.Context) {
 	}
 
 	config.HashedPassword = string(hashedPassword)
-	config.LocalAuthToken = uuid.New().String()
+	token := uuid.New().String()
+	setLocalAuthToken(token)
 	config.LocalAuthMode = "password"
 	if err := SaveConfig(); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save configuration"})
@@ -771,7 +844,7 @@ func handleCreatePassword(c *gin.Context) {
 	}
 
 	// Set the cookie
-	setAuthCookie(c, config.LocalAuthToken, authTokenMaxAge)
+	setAuthCookie(c, token, authTokenMaxAge)
 
 	c.JSON(http.StatusCreated, gin.H{"message": "Password set successfully"})
 }
@@ -817,14 +890,15 @@ func handleUpdatePassword(c *gin.Context) {
 	}
 
 	config.HashedPassword = string(hashedPassword)
-	config.LocalAuthToken = uuid.New().String()
+	token := uuid.New().String()
+	setLocalAuthToken(token)
 	if err := SaveConfig(); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save configuration"})
 		return
 	}
 
 	// Set the cookie
-	setAuthCookie(c, config.LocalAuthToken, authTokenMaxAge)
+	setAuthCookie(c, token, authTokenMaxAge)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Password updated successfully"})
 }
@@ -852,7 +926,7 @@ func handleDeletePassword(c *gin.Context) {
 
 	// Disable password
 	config.HashedPassword = ""
-	config.LocalAuthToken = ""
+	setLocalAuthToken("")
 	config.LocalAuthMode = "noPassword"
 	if err := SaveConfig(); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save configuration"})
@@ -954,14 +1028,15 @@ func handleSetup(c *gin.Context) {
 		}
 
 		config.HashedPassword = string(hashedPassword)
-		config.LocalAuthToken = uuid.New().String()
+		token := uuid.New().String()
+		setLocalAuthToken(token)
 
 		// Set the cookie
-		setAuthCookie(c, config.LocalAuthToken, authTokenMaxAge)
+		setAuthCookie(c, token, authTokenMaxAge)
 	} else {
 		// For noPassword mode, ensure the password field is empty
 		config.HashedPassword = ""
-		config.LocalAuthToken = ""
+		setLocalAuthToken("")
 	}
 
 	err := SaveConfig()
@@ -969,6 +1044,8 @@ func handleSetup(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save config"})
 		return
 	}
+
+	updateMdnsTXT()
 
 	c.JSON(http.StatusOK, gin.H{"message": "Device setup completed successfully"})
 }

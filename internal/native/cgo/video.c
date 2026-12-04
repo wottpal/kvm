@@ -40,6 +40,21 @@
 #define RK_ALIGN_16(x) RK_ALIGN(x, 16)
 #define RK_ALIGN_32(x) RK_ALIGN(x, 32)
 
+// The capture driver lays rows out at its own stride, which is the frame
+// width rather than a 16-pixel multiple; the encoder has to read rows at
+// that stride or a width such as 1080 shears into diagonal bands. The
+// encoder takes a stride only when it is a multiple of 16 bytes (8 YUYV
+// pixels); for a width such as 1366 it keeps the aligned value it always
+// used, and that width shears as before instead of producing nothing.
+static uint32_t capture_stride_px = 0;
+
+static uint32_t venc_vir_width(uint32_t width)
+{
+    if (capture_stride_px >= width && capture_stride_px % 8 == 0)
+        return capture_stride_px;
+    return RK_ALIGN_16(width);
+}
+
 int sub_dev_fd = -1;
 #define VENC_CHANNEL 0
 MB_POOL memPool = MB_INVALID_POOLID;
@@ -528,7 +543,7 @@ static void populate_venc_attr(VENC_CHN_ATTR_S *stAttr, RK_U32 bitrate, RK_U32 m
     stAttr->stVencAttr.enPixelFormat = RK_FMT_YUV422_YUYV;
     stAttr->stVencAttr.u32PicWidth = width;
     stAttr->stVencAttr.u32PicHeight = height;
-    stAttr->stVencAttr.u32VirWidth = RK_ALIGN_16(width);
+    stAttr->stVencAttr.u32VirWidth = venc_vir_width(width);
     stAttr->stVencAttr.u32VirHeight = RK_ALIGN_16(height);
     stAttr->stVencAttr.u32StreamBufCnt = 3;
     // Twice the raw 4:2:0 size: a near-lossless refresh of a busy screen can
@@ -1687,11 +1702,16 @@ int video_grab_frame(uint8_t *out, int cap, int max_w, int max_h, int timeout_ms
     return r.result;
 }
 
+// The size of one capture buffer in the pool. A frame that needs more is not
+// captured: a request to the pool for a larger block does not return. The
+// fork's buffers hold 8 MiB (D10), not upstream's 1920 * 1080 * 3.
+const uint32_t input_buffer_size = VIDEO_CAPTURE_MAX_BYTES;
+
 static int32_t buf_init()
 {
     MB_POOL_CONFIG_S stMbPoolCfg;
     memset(&stMbPoolCfg, 0, sizeof(MB_POOL_CONFIG_S));
-    stMbPoolCfg.u64MBSize = VIDEO_CAPTURE_MAX_BYTES;
+    stMbPoolCfg.u64MBSize = input_buffer_size;
     stMbPoolCfg.u32MBCnt = input_buffer_count;
     stMbPoolCfg.enAllocType = MB_ALLOC_TYPE_DMA;
     stMbPoolCfg.bPreAlloc = RK_TRUE;
@@ -1812,7 +1832,7 @@ static void *venc_read_stream(void *arg)
             const bool idr = venc_count_output(pData, len);
             enc_note_output(nowUs, idr);
             pace_note(nowUs, len);
-            video_send_frame(pData, (ssize_t)len);
+            video_send_frame(pData, (ssize_t)len, stFrame.pstPack->u64PTS);
             if (tm_on())
             {
                 RK_U64 handed = get_us();
@@ -1857,6 +1877,7 @@ pthread_mutex_t streaming_stopped_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 pthread_t *streaming_thread = NULL;
 pthread_mutex_t streaming_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t video_lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 bool get_streaming_flag()
 {
@@ -1945,9 +1966,22 @@ void *run_video_stream(void *arg)
             close(video_dev_fd);
             continue;
         }
+        capture_stride_px = fmt.fmt.pix_mp.plane_fmt[0].bytesperline / 2;
+        log_info("capture stride: %u bytes per line, %u px", fmt.fmt.pix_mp.plane_fmt[0].bytesperline, capture_stride_px);
+        if (capture_stride_px % 8 != 0)
+            log_warn("capture stride of %u px is not encoder aligned; this width will shear", capture_stride_px);
         log_info("capture colorimetry: colorspace=%u ycbcr_enc=%u quantization=%u xfer=%u",
                  fmt.fmt.pix_mp.colorspace, fmt.fmt.pix_mp.ycbcr_enc,
                  fmt.fmt.pix_mp.quantization, fmt.fmt.pix_mp.xfer_func);
+
+        if (fmt.fmt.pix_mp.plane_fmt[0].sizeimage > input_buffer_size)
+        {
+            log_error("a %ux%u frame of %u bytes does not fit a capture buffer of %u bytes",
+                      width, height, fmt.fmt.pix_mp.plane_fmt[0].sizeimage, input_buffer_size);
+            close(video_dev_fd);
+            usleep(1000000);
+            continue;
+        }
 
         struct v4l2_buffer buf;
 
@@ -2061,7 +2095,7 @@ void *run_video_stream(void *arg)
         memset(&stFrame, 0, sizeof(VIDEO_FRAME_INFO_S));
         stFrame.stVFrame.u32Width = width;
         stFrame.stVFrame.u32Height = height;
-        stFrame.stVFrame.u32VirWidth = RK_ALIGN_16(width);
+        stFrame.stVFrame.u32VirWidth = venc_vir_width(width);
         stFrame.stVFrame.u32VirHeight = RK_ALIGN_16(height);
         stFrame.stVFrame.enField = VIDEO_FIELD_FRAME;
         stFrame.stVFrame.enPixelFormat = RK_FMT_YUV422_YUYV;
@@ -2237,10 +2271,6 @@ void video_shutdown()
     log_info("Destroyed streaming mutex");
 }
 
-// Start, stop and restart come from the format-detection thread and from the
-// main app (gRPC) at the same time; streaming_thread is only safe under this.
-static pthread_mutex_t stream_ctl_mutex = PTHREAD_MUTEX_INITIALIZER;
-
 static void video_start_streaming_locked()
 {
     log_info("starting video streaming");
@@ -2274,6 +2304,13 @@ static void video_start_streaming_locked()
 
     // Only set streaming_thread after successful creation
     streaming_thread = new_thread;
+}
+
+void video_start_streaming()
+{
+    pthread_mutex_lock(&video_lifecycle_mutex);
+    video_start_streaming_locked();
+    pthread_mutex_unlock(&video_lifecycle_mutex);
 }
 
 bool wait_for_streaming_stopped()
@@ -2311,6 +2348,13 @@ static void video_stop_streaming_locked()
     log_info("video streaming stopped");
 }
 
+void video_stop_streaming()
+{
+    pthread_mutex_lock(&video_lifecycle_mutex);
+    video_stop_streaming_locked();
+    pthread_mutex_unlock(&video_lifecycle_mutex);
+}
+
 uint8_t video_get_streaming_status() {
     // streaming flag can be false when stopping streaming
     if (get_streaming_flag() == true) return 1;
@@ -2318,30 +2362,16 @@ uint8_t video_get_streaming_status() {
     return 0;
 }
 
-void video_start_streaming()
-{
-    pthread_mutex_lock(&stream_ctl_mutex);
-    video_start_streaming_locked();
-    pthread_mutex_unlock(&stream_ctl_mutex);
-}
-
-void video_stop_streaming()
-{
-    pthread_mutex_lock(&stream_ctl_mutex);
-    video_stop_streaming_locked();
-    pthread_mutex_unlock(&stream_ctl_mutex);
-}
-
 void video_restart_streaming()
 {
-    pthread_mutex_lock(&stream_ctl_mutex);
+    pthread_mutex_lock(&video_lifecycle_mutex);
     uint8_t streaming_status = video_get_streaming_status();
     // 0 = stopped, 1 = running, 2 = stopping
 
     if (streaming_status == 0)
     {
         log_info("will not restart video streaming because it's stopped");
-        pthread_mutex_unlock(&stream_ctl_mutex);
+        pthread_mutex_unlock(&video_lifecycle_mutex);
         return;
     }
 
@@ -2352,7 +2382,7 @@ void video_restart_streaming()
     if (wait_for_streaming_stopped()) {
         video_start_streaming_locked();
     }
-    pthread_mutex_unlock(&stream_ctl_mutex);
+    pthread_mutex_unlock(&video_lifecycle_mutex);
 }
 
 void *run_detect_format(void *arg)
@@ -2400,6 +2430,20 @@ void *run_detect_format(void *arg)
                 log_error("error VIDIOC_QUERY_DV_TIMINGS: %s", strerror(errno));
                 sleep(1);
                 continue;
+            }
+        }
+        else if ((uint64_t)dv_timings.bt.width * dv_timings.bt.height * 2 > input_buffer_size)
+        {
+            // A YUYV frame of this size, at 2 bytes for each pixel, does not
+            // fit a capture buffer.
+            log_warn("HDMI status: %ux%u is out of range", dv_timings.bt.width, dv_timings.bt.height);
+            bool had_signal = detected_signal;
+            detected_signal = false;
+            video_report_format(false, "out_of_range", 0, 0, 0);
+            if (had_signal)
+            {
+                // The capture of the previous format stops.
+                video_restart_streaming();
             }
         }
         else
