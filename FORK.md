@@ -711,6 +711,7 @@ It skips HTML comments and fenced code blocks.
   - `internal/native/proto/native_grpc.pb.go`
   - `internal/usbgadget/config.go`
   - `internal/usbgadget/hid_keyboard.go`
+  - `internal/usbgadget/hid_keyboard_secret_test.go`
   - `internal/usbgadget/utils.go`
   - `internal/logging/logger.go`
   - `host_link.go`
@@ -756,7 +757,8 @@ It skips HTML comments and fenced code blocks.
     keyboard and pointer reports are dropped, between steps and characters too; keys the session held go up first
     and their auto-release timers stop, and afterwards the session learns the keyboard's state. Key states aren't
     sent to the session meanwhile (or answered by `getKeyDownState`), and `KeyboardReportSecret` writes reports
-    without logging keys (not even a failed write's trace). Session reports take a read lock around that check, so
+    without logging keys (not even a failed write's trace) and outside upstream's timing log (0.5.11,
+    `GET /webrtc/stats?timing=`), which any session can start and read. Session reports take a read lock around that check, so
     none in flight lands mid-typing. Caps Lock is turned off before characters are typed. A secret is typed a
     character at a time; the daemon can abort between characters and learns how many were typed. Any failed key
     write counts, also a transient one, and a click needs the absolute pointer on (USB devices).

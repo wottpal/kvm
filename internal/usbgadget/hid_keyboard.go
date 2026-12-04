@@ -501,8 +501,10 @@ func (u *UsbGadget) keyboardWriteHidFileLocked(modifier byte, keys []byte) error
 		u.closeKeyboardHidFileLocked()
 		return err
 	}
-	// A write that timed out has no error and wrote no report.
-	if n == len(report) {
+	// A write that timed out has no error and wrote no report. What the
+	// approval broker types (a password) stays out of the timing log, which
+	// any session can read (D20).
+	if n == len(report) && !secretKeyboardWrite.Load() {
 		timinglog.Key(keys[0], time.Now())
 	}
 	u.resetLogSuppressionCounter("keyboardWriteHidFile")
