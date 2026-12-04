@@ -504,7 +504,7 @@ func (u *UsbGadget) keyboardWriteHidFileLocked(modifier byte, keys []byte) error
 	// A write that timed out has no error and wrote no report. What the
 	// approval broker types (a password) stays out of the timing log, which
 	// any session can read (D20).
-	if n == len(report) && !secretKeyboardWrite.Load() {
+	if n == len(report) && secretKeyboardWrite.Load() == 0 {
 		timinglog.Key(keys[0], time.Now())
 	}
 	u.resetLogSuppressionCounter("keyboardWriteHidFile")
@@ -572,15 +572,16 @@ func (u *UsbGadget) KeyboardReportSecret(modifier byte, keys []byte) error {
 	return u.keyboardReport(modifier, keys, false)
 }
 
-// secretKeyboardWrite is set while KeyboardReportSecret writes: the write
-// path then logs no report bytes either.
-var secretKeyboardWrite atomic.Bool
+// secretKeyboardWrite counts the KeyboardReportSecret writes under way: the
+// write path logs no report bytes while it isn't zero. A counter, as two can
+// overlap (a hold's release and a broker step).
+var secretKeyboardWrite atomic.Int32
 
 func (u *UsbGadget) keyboardReport(modifier byte, keys []byte, logKeys bool) error {
 	defer u.resetUserInputTime()
 	if !logKeys {
-		secretKeyboardWrite.Store(true)
-		defer secretKeyboardWrite.Store(false)
+		secretKeyboardWrite.Add(1)
+		defer secretKeyboardWrite.Add(-1)
 	}
 
 	if len(keys) > hidKeyBufferSize {

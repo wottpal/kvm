@@ -161,6 +161,11 @@ func (approvalsHID) Type(ctx context.Context, strokes []wire.Stroke) error {
 	if !usbReadyForHidReports() {
 		return errors.New("the computer's USB isn't ready")
 	}
+	// A disabled keyboard drops reports without an error: nothing would
+	// reach the computer while the broker reported it typed.
+	if !gadget.HasKeyboard() {
+		return errors.New("the keyboard is off (USB devices)")
+	}
 	defer approvalsAct()()
 	release := func() { _ = gadget.KeyboardReportSecret(0, nil) }
 	release()
@@ -432,6 +437,11 @@ func approvalsScreen(ctx context.Context) ([]byte, error) {
 		timeout = min(timeout, time.Until(d)-500*time.Millisecond)
 	}
 	videoPauseMu.Lock()
+	// Again under the lock: service video may have taken the display since.
+	if osServicesOwnsVideo() {
+		videoPauseMu.Unlock()
+		return nil, errApprovalsScreenServiceVideo
+	}
 	cold := getActiveSessions() == 0 && videoPausedBy == nil
 	if cold {
 		_ = nativeInstance.VideoStart()
