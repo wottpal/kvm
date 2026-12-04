@@ -127,7 +127,7 @@ func onRPCMessage(message webrtc.DataChannelMessage, session *Session) {
 
 	scopedLogger := jsonRpcLogger.With().
 		Str("method", request.Method).
-		Interface("params", redact.Params(request.Params)). // secrets stay out of the log (D15)
+		Interface("params", redact.MethodParams(request.Method, request.Params)). // secrets and clipboard text stay out of the log (D15)
 		Interface("id", request.ID).Logger()
 
 	scopedLogger.Trace().Msg("Received RPC request")

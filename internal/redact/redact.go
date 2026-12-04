@@ -26,6 +26,28 @@ func IsSecretKey(key string) bool {
 	return false
 }
 
+// contentParams are parameters, by method, that carry what the user copied
+// or typed rather than settings: masked like secrets, whatever their name.
+var contentParams = map[string][]string{
+	// OS Services' clipboard (jetkvm/kvm#1769): a copied password, for one.
+	"guestClipboardSet": {"text"},
+}
+
+// MethodParams is Params for one JSON-RPC method's parameters: it also masks
+// the method's content parameters.
+func MethodParams(method string, params map[string]any) map[string]any {
+	out := Params(params)
+	if out == nil {
+		return nil
+	}
+	for _, name := range contentParams[method] {
+		if _, ok := out[name]; ok {
+			out[name] = Mask
+		}
+	}
+	return out
+}
+
 // Params returns a copy of params, as decoded from JSON, with the value of
 // every secret key masked at any depth, and the user info of URLs (a virtual
 // media URL may carry credentials). params itself is not modified.
