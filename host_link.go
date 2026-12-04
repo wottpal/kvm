@@ -116,6 +116,9 @@ func rpcSetHostLinkState(enabled bool) error {
 	if !enabled {
 		stopHostLink() // after the flag: the supervisor would start it again
 	}
+	// The KVM re-enumerates: an OS Services session that ends for it is not
+	// the computer's fault (as for upstream's USB device changes).
+	osServicesNoteKVMRestart()
 	gadget.SetGadgetDevices(effectiveUsbDevices())
 	if err := updateUsbRelatedConfig(); err != nil {
 		// A gadget that fails to build must not come back at every boot.

@@ -585,7 +585,9 @@ It skips HTML comments and fenced code blocks.
   - `host_link.go`
   - `internal/hostlink/`
   - `internal/usbgadget/network.go`
+  - `internal/usbgadget/network_test.go`
   - `internal/usbgadget/config.go`
+  - `internal/usbgadget/external_function.go`
   - `internal/usbgadget/usbgadget.go`
   - `usb.go`
   - `jsonrpc.go`
@@ -600,6 +602,13 @@ It skips HTML comments and fenced code blocks.
     with their own drivers. Every JetKVM uses the same locally administered MACs, `02:4a:4b:00:00:01` (device) and
     `02:4a:4b:00:00:02` (computer): each link is point-to-point, and the computer keeps a stable source address to
     restrict a key to (`from="fe80::4a:4bff:fe00:1%*"`).
+  - **Endpoints:** the function comes after upstream's own and before OS Services' FunctionFS function (upstream
+    0.5.11, #1769; order 4900 of 5000), and declares its two IN endpoints. OS Services then counts them when it
+    decides whether its bulk endpoint needs a spare one before it (endpoints 6 and 8 of the RV1106 controller lose
+    data after a re-enumeration), and turning OS Services on doesn't move the link's endpoints. The controller has 9
+    IN endpoints: with the serial console and the link on, none is left for OS Services, which is then left out of
+    the gadget (logged) instead of failing its bind, which would take the whole gadget, keyboard included, with it.
+    For OS Services, turning the link on or off is a restart of the KVM's USB device, like upstream's device changes.
   - **Isolation:** the kernel never configures an address on the interface: its IPv6 is off there, and its IPv4
     answers no ARP (`IFF_NOARP`, `arp_ignore=8`) and accepts no packet (`rp_filter=1`: with no address or route on
     the interface, every packet fails the check). None of the device's services (web servers, SSH, mDNS) is

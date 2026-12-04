@@ -16,9 +16,12 @@ const (
 )
 
 // networkConfig is a CDC-NCM network function: macOS, Windows and Linux
-// drive it without a driver install.
+// drive it without a driver install. It comes after upstream's own functions
+// and before OS Services' (order 5000), so that function's endpoint count
+// includes this one's and turning OS Services on doesn't move this one's
+// endpoints.
 var networkConfig = gadgetConfigItem{
-	order:      5000,
+	order:      4900,
 	device:     "ncm.usb0",
 	path:       []string{"functions", "ncm.usb0"},
 	configPath: []string{"ncm.usb0"},
@@ -26,6 +29,25 @@ var networkConfig = gadgetConfigItem{
 		"dev_addr":  NetworkDeviceMAC,
 		"host_addr": NetworkHostMAC,
 	},
+	// The bulk data endpoint and the notification endpoint.
+	inEndpoints: 2,
+}
+
+// udcINEndpoints is the number of IN endpoints of the RV1106 USB controller,
+// besides the control endpoint.
+const udcINEndpoints = 9
+
+// externalFitsController reports whether the external function's IN
+// endpoints (its own, after the spare one if any) are within the
+// controller's. With the host link and the serial console both on, none is
+// left: a function that cannot get its endpoints fails to bind, and with it
+// the whole gadget, keyboard and mouse included.
+func (u *UsbGadget) externalFitsController(f *ExternalFunction, spareIN bool) bool {
+	last := u.inEndpointsBefore(f.Order) + 1
+	if spareIN {
+		last++
+	}
+	return last <= udcINEndpoints
 }
 
 // NetworkInterfaceName returns the network interface of the CDC-NCM

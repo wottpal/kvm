@@ -134,6 +134,11 @@ func (u *UsbGadget) prepareExternalFunction() bool {
 		return false
 	}
 	spareIN := u.externalNeedsSpareIN(f)
+	if !u.externalFitsController(f, spareIN) {
+		u.dropExternalFunction(f)
+		u.log.Warn().Str("function", f.Key).Msg("no IN endpoint left for the external function (host link, FORK.md D17); leaving it out of the gadget")
+		return false
+	}
 	if u.externalPrepared && (u.externalMustRelease || u.externalSpareIN != spareIN) {
 		if err := u.releaseExternalFunction(f); err != nil {
 			u.externalMustRelease = true
