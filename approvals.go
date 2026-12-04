@@ -414,11 +414,19 @@ func rpcSetApprovalsEnabled(enabled bool, roster wire.Envelope) (broker.State, e
 
 func approvalsEnabled() bool { return approvalsBroker != nil && approvalsBroker.Enabled() }
 
+var errApprovalsScreenServiceVideo = errors.New("no picture: OS Services video owns the display")
+
 // approvalsScreen takes a picture of the computer's screen for a request:
 // from the running capture, or, with no session, from a capture started for
 // it alone (the capture loop wakes the bridge from sleep mode). A session's
 // pause (virtual media) is kept: no picture then.
 func approvalsScreen(ctx context.Context) ([]byte, error) {
+	// While OS Services' video owns the display, the hardware capture stays
+	// stopped (upstream's rule): no picture then, and no capture started for
+	// one.
+	if osServicesOwnsVideo() {
+		return nil, errApprovalsScreenServiceVideo
+	}
 	timeout := 4 * time.Second
 	if d, ok := ctx.Deadline(); ok {
 		timeout = min(timeout, time.Until(d)-500*time.Millisecond)

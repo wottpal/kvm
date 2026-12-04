@@ -700,6 +700,7 @@ It skips HTML comments and fenced code blocks.
 - **Upstream:** fork-only
 - **Files:**
   - `approvals.go`
+  - `approvals_test.go`
   - `third_party/blitzkvm-approval/`
   - `scripts/fork/sync_approval.sh`
   - `internal/hostlink/hostlink.go`
@@ -759,7 +760,8 @@ It skips HTML comments and fenced code blocks.
     dma-buf it maps for that, 2x2-averaged down to at most 640x480 YUYV; the app makes it a full-range JPEG of at most
     64 KiB). With no session the app starts the capture for that grab alone and stops it again, re-arming the sleep
     timer; a session's pause (virtual media) is kept. The grab logs its size and time (`grab: …`). One grab at a time;
-    a request that comes while one runs goes without.
+    a request that comes while one runs goes without, and so does one while OS Services' video owns the display
+    (upstream 0.5.11, #1769), which keeps the hardware capture stopped: no capture is started for it.
   - **Keyboard and pointer:** for an approved screen request the computer's daemon sends steps (a click as a fraction
     of the display; Return, Escape, Tab, Backspace, Shift, Caps Lock; the approval's password with the key map of the
     computer's input source, once). From the approval of a screen request until it ends (`Hold`), the session's
