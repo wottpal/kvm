@@ -27,6 +27,9 @@ concurrency:
 jobs:
   notify:
     name: Notify the issues fixed in ${{ github.event.inputs.version || github.ref_name }}
+    # Fork (FORK.md D02): the issues and pull requests it names are
+    # upstream's; this fork's release tags would only fail it.
+    if: github.repository == 'jetkvm/kvm'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

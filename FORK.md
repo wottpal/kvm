@@ -70,6 +70,7 @@ It skips HTML comments and fenced code blocks.
 - **Upstream:** fork-only
 - **Files:**
   - `.github/workflows/fork-checks.yml`
+  - `.github/workflows/release-notify.yml`
   - `scripts/fork/`
 - **What:** the `fork-checks` workflow runs `scripts/fork/audit_divergence.py` on every push to `dev` and every pull
   request. Every file that differs from the merge base with upstream `dev` must be listed under a divergence, every
@@ -77,6 +78,8 @@ It skips HTML comments and fenced code blocks.
   must be in the workflow inventory. Run it locally with `python3 scripts/fork/audit_divergence.py` after
   `git fetch upstream dev` (`--staged` audits the index before committing). Since D15 the workflow also runs the fork's
   plain Go tests on linux/386. `scripts/fork/install_guard.sh` is the boot guard for remote installs (see Procedures).
+  Upstream's `release-notify` (0.5.11, #1814) runs only in `jetkvm/kvm`: it comments on the issues that a release
+  fixes, which are upstream's, and refuses the fork's `-fork.<n>` tags.
 - **Remove when:** never (fork-only).
 
 ### D03 — Color signaling matches the HDMI bridge
@@ -827,11 +830,12 @@ Settings that live in GitHub rather than in files:
 Every file in `.github/workflows/` must be listed here (the divergence audit enforces it), so a workflow added by an
 upstream sync cannot start running in this fork unnoticed.
 
-| Workflow          | Origin     | State in this fork |
-| ----------------- | ---------- | ------------------ |
-| `build.yml`       | upstream   | enabled            |
-| `lint.yml`        | upstream   | enabled            |
-| `fork-checks.yml` | fork (D02) | enabled            |
+| Workflow             | Origin     | State in this fork                      |
+| -------------------- | ---------- | --------------------------------------- |
+| `build.yml`          | upstream   | enabled                                 |
+| `lint.yml`           | upstream   | enabled                                 |
+| `release-notify.yml` | upstream   | its job runs only in `jetkvm/kvm` (D02) |
+| `fork-checks.yml`    | fork (D02) | enabled                                 |
 
 ## Releases
 
