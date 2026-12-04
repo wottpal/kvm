@@ -82,6 +82,9 @@ var (
 	subsystemDefaultLevels = map[string]zerolog.Level{
 		"diagnostics": zerolog.InfoLevel,
 		"supervisor":  zerolog.InfoLevel,
+		// D20: one line per step of an approval request (no secrets), the
+		// only record of why a click or a typed password didn't work.
+		"approvals": zerolog.InfoLevel,
 	}
 )
 

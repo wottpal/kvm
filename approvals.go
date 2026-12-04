@@ -111,7 +111,9 @@ type approvalsHID struct{}
 const (
 	approvalsKeyDelay   = 25 * time.Millisecond
 	approvalsClickDelay = 80 * time.Millisecond
-	hidCapsLock         = 0x39
+	// A Mac needs Caps Lock held a moment to take it.
+	approvalsCapsHold = 150 * time.Millisecond
+	hidCapsLock       = 0x39
 )
 
 // Hold blocks the session's input for an approved screen request, from its
@@ -164,28 +166,35 @@ func (approvalsHID) Type(ctx context.Context, strokes []wire.Stroke) error {
 	release()
 	defer release()
 	if gadget.GetKeyboardState().CapsLock && typesCharacters(strokes) {
-		// A Mac needs Caps Lock held a moment to take it.
-		if err := pressFor(hidCapsLock, 0, 150*time.Millisecond); err != nil {
+		if err := pressFor(hidCapsLock, 0, approvalsCapsHold); err != nil {
 			return err
 		}
 	}
-	for i, s := range strokes {
+	// No error counts strokes: for a secret (or its erase) that would tell
+	// its length. The broker counts the characters it typed itself.
+	for _, s := range strokes {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("stopped after %d of %d strokes: %w", i, len(strokes), err)
+			return fmt.Errorf("stopped while typing: %w", err)
 		}
 		if !usbReadyForHidReports() {
-			return fmt.Errorf("the computer's USB went away after %d of %d strokes", i, len(strokes))
+			return errors.New("the computer's USB went away while typing")
 		}
-		if err := pressFor(s[0], s[1], approvalsKeyDelay); err != nil {
-			return fmt.Errorf("stroke %d of %d: %w", i+1, len(strokes), err)
+		// The daemon turns Caps Lock off with a stroke of its own before
+		// it sends a password.
+		hold := approvalsKeyDelay
+		if s[0] == hidCapsLock {
+			hold = approvalsCapsHold
+		}
+		if err := pressFor(s[0], s[1], hold); err != nil {
+			return fmt.Errorf("a key press failed: %w", err)
 		}
 	}
 	return nil
 }
 
 // pressFor presses one key. Any write error counts, also a transient one
-// (a USB rebind): the broker then reports how far it got, and the daemon
-// erases what went in.
+// (a USB rebind): the broker then tells the daemon how many characters went
+// in, and the daemon erases them.
 func pressFor(key, mods byte, hold time.Duration) error {
 	var keys []byte
 	if key != 0 {

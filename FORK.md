@@ -688,6 +688,7 @@ It skips HTML comments and fenced code blocks.
   - `internal/usbgadget/config.go`
   - `internal/usbgadget/hid_keyboard.go`
   - `internal/usbgadget/utils.go`
+  - `internal/logging/logger.go`
   - `host_link.go`
   - `usb.go`
   - `jsonrpc.go`
@@ -743,6 +744,10 @@ It skips HTML comments and fenced code blocks.
     written atomically (the directory synced after the rename); approvals are on while a roster is there.
     `getFirmwareFeatures` lists `approvals` only once the broker has started. A factory reset removes the directory
     and D17's host-link flag. If the link listener's accept loop ends, the supervisor listens again.
+  - **Log:** the `approvals` logger defaults to Info (the firmware's default is Warn), so the broker's timeline, one
+    line per step of a request and never a secret or a key, reaches `/userdata/jetkvm/last.log`. A Caps Lock stroke
+    from the computer's daemon is held 150 ms like the firmware's own (a Mac ignores a 25 ms tap, and the password
+    was then refused as "Caps Lock is on").
 - **Why:** the computer's own prompts (1Password, sudo, macOS) accept only its Touch ID, an Apple Watch or a
   password; on a computer reached through the KVM none of them is at hand. The broker turns an approval on the
   owner's phone or Mac into the click or the typed password the prompt needs, or into a signed approval sudo checks.
