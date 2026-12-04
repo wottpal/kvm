@@ -546,3 +546,12 @@ func videoSetEDID(edid string) error {
 func crash() {
 	C.jetkvm_crash()
 }
+
+// videoCodecName names the encoder's codec for encoder status (D06). Here,
+// next to its only caller: the file builds for linux/arm only (#1786).
+func videoCodecName(codecType int) string {
+	if codecType == 1 {
+		return "h265"
+	}
+	return "h264"
+}

@@ -125,13 +125,6 @@ func (u VideoEncoderParamsUpdate) ApplyTo(p VideoEncoderParams) VideoEncoderPara
 	return p
 }
 
-func videoCodecName(codecType int) string {
-	if codecType == 1 {
-		return "h265"
-	}
-	return "h264"
-}
-
 func (p VideoEncoderParams) toProto() *pb.VideoEncoderParams {
 	return &pb.VideoEncoderParams{
 		MinQp:          int32(p.MinQP),
