@@ -462,6 +462,8 @@ It skips HTML comments and fenced code blocks.
 - **Kind:** fix
 - **Upstream:** not proposed
 - **Files:**
+  - `go.mod`
+  - `go.sum`
   - `web.go`
   - `web_tls.go`
   - `web_guard_test.go`
@@ -486,6 +488,8 @@ It skips HTML comments and fenced code blocks.
   - `.github/workflows/fork-checks.yml`
 - **What:** a web page on another site can no longer drive the device through the user's browser, and a client can
   no longer crash the app or fill the device's storage with malformed input.
+  - **WebRTC:** Pion DTLS 3.1.16 includes the fixes for GO-2026-7068 and GO-2026-7069.
+    Remove this version pin when upstream includes those fixes.
   - **Cross-origin requests** (`internal/webguard`, a middleware on every route of the HTTP and HTTPS servers): a
     WebSocket handshake or any request but GET, HEAD and OPTIONS from a page of another origin gets a 403, with the
     rules of Go's `http.CrossOriginProtection` (Go 1.25; the module's `go` version is older): `Sec-Fetch-Site`, which
