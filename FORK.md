@@ -309,8 +309,10 @@ It skips HTML comments and fenced code blocks.
 - **What:** the three capture buffers hold 8 MiB each instead of upstream's 1920×1080×3 bytes, so modes up to 4.19
   megapixels at 2 bytes per pixel (YUYV) capture, e.g. 3008×1268 or 2560×1600. `getVideoEncoderParams` reports the size
   as `captureMaxBytes`. A mode that does not fit logs its size against the buffers' instead of a bare failure.
-  Upstream's own checks against the buffer size (0.5.11, #1769: a frame larger than a buffer is not captured, and the
-  format detection reports such a signal as `out_of_range`) use the fork's 8 MiB (`input_buffer_size`).
+  Format detection counts the height padded to 16 lines and reports oversized modes as `out_of_range`.
+  The driver can report a larger plane in `VIDIOC_QUERYBUF` than in `sizeimage` (3168×1320 needs 8,414,208 bytes).
+  The capture loop checks that length too and requests blocks without waiting. If setup fails, it releases
+  any blocks it acquired and retries, so a mode change or stop can recover.
 - **Why:** the TC358749's driver runs the CSI link at 109.7 Mpx/s for modes of 33 Hz or less (745 Mbit/s a lane above,
   438.75 at or below). A pixel clock just under that rate drains each line about as fast as it arrives, so any width up to
   the bridge's 4000-pixel lines streams, where the fast link stops near 2500 pixels. The BlitzKVM app uses this to
@@ -617,7 +619,8 @@ It skips HTML comments and fenced code blocks.
     the interface, every packet fails the check). None of the device's services (web servers, SSH, mDNS) is
     reachable from the computer. `internal/hostlink` runs its own IPv6 and TCP stack (gVisor's netstack, pinned to
     `20250205023644-9414b50a5633`, the last one whose module builds with Go 1.25) on the interface's frames through a
-    packet socket. It only dials out, and listens on one port for the computer's report (below). gVisor's `fdbased`
+    packet socket. The stack listens on port 4022 for the computer's report and port 4023 for its approval daemon
+    (D20). gVisor's `fdbased`
     link endpoint fails every multi-buffer packet with `EMSGSIZE` on 32-bit ARM, so the frames go through a channel
     endpoint instead.
   - **Discovery:** the computer's link-local address comes from a ping to all nodes and an mDNS query (answered even
@@ -757,11 +760,12 @@ It skips HTML comments and fenced code blocks.
     burst of 8, since each may cost an HPKE open), and outbound to the roster's relay (a Cloudflare Worker that only
     sees sealed boxes). Every message to and from an approver is sealed with HPKE. The broker sends a pending request
     again to the roster's iPhones every 10 s (1Password) or 20 s (others) until it's answered, and a quiet push once
-    it ends.
+    it ends. If an approved action fails or is cancelled, a second quiet push corrects the notification.
   - **Screen:** with each request the broker sends one picture of the computer's screen, signed with its key
     (`VideoGrabFrame`: the capture loop copies the next frame it dequeues, between `DQBUF` and `QBUF`, from the
     dma-buf it maps for that, 2x2-averaged down to at most 640x480 YUYV; the app makes it a full-range JPEG of at most
-    64 KiB). With no session the app starts the capture for that grab alone and stops it again, re-arming the sleep
+    64 KiB). The wait uses the monotonic clock. With no session the app starts the shared capture and encoder
+    for that grab alone and stops them again, re-arming the sleep
     timer; a session's pause (virtual media) is kept. The grab logs its size and time (`grab: …`). One grab at a time;
     a request that comes while one runs goes without, and so does one while OS Services' video owns the display
     (upstream 0.5.11, #1769), which keeps the hardware capture stopped: no capture is started for it.

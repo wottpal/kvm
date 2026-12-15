@@ -1588,7 +1588,7 @@ typedef struct
 } grab_req_t;
 
 static pthread_mutex_t grab_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t grab_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t grab_cond;
 static grab_req_t *grab_req = NULL;
 
 // grab_scale samples a YUYV frame down to dw x dh YUYV, each sample the mean
@@ -1673,7 +1673,7 @@ int video_grab_frame(uint8_t *out, int cap, int max_w, int max_h, int timeout_ms
 {
     grab_req_t r = {.out = out, .cap = cap, .max_w = max_w, .max_h = max_h, .result = -1};
     struct timespec until;
-    clock_gettime(CLOCK_REALTIME, &until);
+    clock_gettime(CLOCK_MONOTONIC, &until);
     until.tv_sec += timeout_ms / 1000;
     until.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
     if (until.tv_nsec >= 1000000000L)
@@ -1690,7 +1690,7 @@ int video_grab_frame(uint8_t *out, int cap, int max_w, int max_h, int timeout_ms
     grab_req = &r;
     while (!r.done)
     {
-        if (pthread_cond_timedwait(&grab_cond, &grab_mutex, &until) == ETIMEDOUT)
+        if (pthread_cond_timedwait(&grab_cond, &grab_mutex, &until) != 0)
             break;
     }
     grab_req = NULL;
@@ -1733,6 +1733,7 @@ int video_init(float factor)
     pthread_condattr_init(&cond_attr);
     pthread_condattr_setclock(&cond_attr, CLOCK_MONOTONIC);
     pthread_cond_init(&venc_out_cond, &cond_attr);
+    pthread_cond_init(&grab_cond, &cond_attr);
     pthread_condattr_destroy(&cond_attr);
 
     detect_sleep_mode();
@@ -1999,6 +2000,7 @@ void *run_video_stream(void *arg)
         log_info("VIDIOC_REQBUFS successful");
 
         struct buffer buffers[3] = {};
+        bool retry_setup = false;
         log_info("allocated buffers");
 
         for (int i = 0; i < input_buffer_count; i++)
@@ -2016,22 +2018,25 @@ void *run_video_stream(void *arg)
             if (-1 == ioctl(video_dev_fd, VIDIOC_QUERYBUF, &buf))
             {
                 log_error("VIDIOC_QUERYBUF failed: %s", strerror(errno));
-                req.count = i;
-                close(video_dev_fd);
-                return (void *)errno;
+                retry_setup = true;
+                break;
             }
             log_info("VIDIOC_QUERYBUF successful for buffer %d", i);
 
             log_info("plane: length = %d", planes_buffer->length);
             log_info("plane: offset = %d", planes_buffer->m.mem_offset);
 
-            MB_BLK blk = RK_MPI_MB_GetMB(memPool, (planes_buffer)->length, RK_TRUE);
+            // QUERYBUF can include padded lines missing from sizeimage.
+            // Never wait for a block: stop must still be able to join us.
+            MB_BLK blk = NULL;
+            if (planes_buffer->length > 0 && planes_buffer->length <= input_buffer_size)
+                blk = RK_MPI_MB_GetMB(memPool, planes_buffer->length, RK_FALSE);
             if (blk == NULL)
             {
                 log_error("get mb blk failed: a %ux%u frame needs %u bytes, capture buffers hold %u",
                           width, height, planes_buffer->length, VIDEO_CAPTURE_MAX_BYTES);
-                close(video_dev_fd);
-                return (void *)errno;
+                retry_setup = true;
+                break;
             }
             log_info("Got memory block for buffer %d", i);
 
@@ -2041,11 +2046,20 @@ void *run_video_stream(void *arg)
             if (buf_fd < 0)
             {
                 log_error("RK_MPI_MB_Handle2Fd failed!");
-                close(video_dev_fd);
-                return (void *)errno;
+                retry_setup = true;
+                break;
             }
             log_info("Converted memory block to file descriptor for buffer %d", i);
             planes_buffer->m.fd = buf_fd;
+        }
+        if (retry_setup)
+        {
+            close(video_dev_fd);
+            for (int i = 0; i < input_buffer_count; i++)
+                if (buffers[i].mb_blk != NULL)
+                    RK_MPI_MB_ReleaseMB(buffers[i].mb_blk);
+            usleep(1000000);
+            continue;
         }
 
         for (int i = 0; i < input_buffer_count; ++i)
@@ -2432,10 +2446,9 @@ void *run_detect_format(void *arg)
                 continue;
             }
         }
-        else if ((uint64_t)dv_timings.bt.width * dv_timings.bt.height * 2 > input_buffer_size)
+        else if ((uint64_t)dv_timings.bt.width * RK_ALIGN_16((uint64_t)dv_timings.bt.height) * 2 > input_buffer_size)
         {
-            // A YUYV frame of this size, at 2 bytes for each pixel, does not
-            // fit a capture buffer.
+            // The driver pads YUYV to 16 lines (3168x1320 needs 1328 lines).
             log_warn("HDMI status: %ux%u is out of range", dv_timings.bt.width, dv_timings.bt.height);
             bool had_signal = detected_signal;
             detected_signal = false;

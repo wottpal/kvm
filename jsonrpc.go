@@ -226,10 +226,12 @@ func rpcSetStreamQualityFactor(factor float64) error {
 // "refreshRegions": rpcRefreshRegions and the autoRefresh encoder parameter
 // (D13). "opusAudio": audio in Opus, 48 kHz stereo, for an offer with
 // opus/48000/2, silent frames not sent (D14). "browserAccess":
-// getBrowserAccessState and setBrowserAccessState (D16). "framePacing": the
+// getBrowserAccessState and setBrowserAccessState (D16). "hostLink": USB
+// networking and the SSH data channel (D17). "framePacing": the
 // paceKbps encoder parameter, and frame rate changes without a keyframe
 // (D18). "stunServers": STUN servers from a local client's session request
-// (D19). "noAutoUpdate": the build never updates itself (D21).
+// (D19). "approvals": the broker is ready (D20). "noAutoUpdate": the
+// build never updates itself (D21).
 func rpcGetFirmwareFeatures() []string {
 	features := []string{"hidrpcWheel", "refreshRegions", "opusAudio", "browserAccess", "hostLink", "framePacing", "stunServers", "noAutoUpdate"}
 	if approvalsReady.Load() {
