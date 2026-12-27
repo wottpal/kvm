@@ -16,7 +16,8 @@ prepare for it.
   interface) instead of rewriting them. Every changed upstream line costs a conflict at each sync.
 - **Add an abstraction with its second user.** The table below names the seams; most need no code until a port exists.
 
-The Go app without its hardware backend builds and passes its tests on linux/arm64 and linux/amd64: CI runs both.
+The Go app without its hardware backend builds and passes its tests on linux/arm64 and linux/amd64: CI runs both. It
+doesn't run as a device there: the stub backend (`cgo_other.go`) refuses to start, and the native process ends with it.
 
 ## What a port must provide
 
@@ -27,9 +28,9 @@ The Go app without its hardware backend builds and passes its tests on linux/arm
 | **System version** in `/version` | `ota.go` | `getLocalVersion` fails, and BlitzKVM can't tell the firmware |
 | **`/userdata`**, persistent and writable | `config.go`, storage, certificates, Tailscale, the approval broker | Nothing is saved. A directory or a mount is enough |
 | **No upstream updates** | `internal/ota` asks upstream for the SKU's builds; `forkAutoUpdate` (D21) stops only the automatic ones | An update by hand could install a binary for the wrong CPU |
-| **Video:** `NativeInterface` (`internal/native/interface.go`), as another implementation of `cgo_linux_arm.go`'s functions | The app starts itself again as the native process and talks to it over gRPC and a frame ring | The app runs without a picture (`cgo_other.go`) |
+| **Video:** `NativeInterface` (`internal/native/interface.go`), as another implementation of `cgo_linux_arm.go`'s functions | The app starts itself again as the native process and talks to it over gRPC and a frame ring | The native process ends at start (`setUpNativeHandlers` in `cgo_other.go`). For a first run without a picture, give the app `EmptyNativeInterface` instead, as failsafe mode does (`native.go`) |
 | **Encoder control:** `HasEncoderControl` (`internal/native/encoder_control_*.go`) | `VideoSetEncoderParams`, `VideoRefreshRegions`, `CaptureMaxBytes` (`encoder_params.go`, the JetKVM's 8 MiB) | `getFirmwareFeatures` leaves out `refreshRegions` and `framePacing`, and clients don't use them |
-| **Opus:** `HasOpus` (`internal/audio/opus_*.go`) | `webrtc.go` | Sound uses G.722 |
+| **Opus:** `HasOpus` (`internal/audio/opus_*.go`) | `webrtc.go` | Sound uses G.722 or PCMU, whichever the client offers; an offer with Opus alone gets no sound |
 | **USB controller** | `internal/usbgadget/udc.go` (the RV1106's path), `consts.go` (dwc3), `layout.go` (9 IN endpoints, two of them lossy) | No keyboard, mouse or media. Check the endpoint count first: it decides which functions fit together |
 | **Front display, backlight, serial console, watchdog** | `display.go`, `cgo/screen.c`, `serial.go`, `hw.go` | Optional, but the native process runs display and video together, so a backend without a display needs empty functions |
 | **Network** | `pkg/nmlite` configures `eth0` itself | On a distribution with its own network manager, one of the two has to go |
@@ -84,5 +85,5 @@ RISC-V) is a different device.
 6. Whether each unit has its own serial number and SSH host keys.
 7. What the stock firmware answers before login, across its versions.
 
-**A sensible order:** the contract above with `cgo_other.go`'s empty backend (web UI, sessions, USB input), then
+**A sensible order:** the contract above with an empty native backend (web UI, sessions, USB input), then
 capture and encoding, then sound, then display, power control and the installer.

@@ -188,27 +188,31 @@ func TestNegotiateAudioCodecPrefersOpus(t *testing.T) {
 // One media line carries the speaker and the browser's microphone (upstream
 // #1853), and the browser sends the answer's first codec: with Opus in the
 // offer that is Opus both ways (D14), which the microphone decodes, and an
-// offer without it keeps upstream's codecs.
+// offer without it keeps upstream's codecs. A build without Opus (D22) never
+// answers with it: it takes the next codec, or refuses the line.
 func TestAnswerCarriesOpusForSpeakerAndMicrophone(t *testing.T) {
-	// As in the JetKVM's build; the one that runs this test has no Opus.
-	built := decodableAudioCodecs
-	t.Cleanup(func() { decodableAudioCodecs = built })
-	decodableAudioCodecs = audioCodecs(true)
+	built := opusAudio
+	t.Cleanup(func() { opusAudio = built })
+	opus := webrtc.RTPCodecParameters{RTPCodecCapability: opusAudioCodec, PayloadType: 111}
+	opus.SDPFmtpLine = "minptime=10;useinbandfec=1" // Chrome's
+	g722 := webrtc.RTPCodecParameters{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeG722, ClockRate: 8000}, PayloadType: 9}
+	pcmu := webrtc.RTPCodecParameters{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMU, ClockRate: 8000}, PayloadType: 0}
 	for _, tt := range []struct {
-		name string
-		opus bool
-		want string
+		name  string
+		build bool // the device's build has Opus
+		offer []webrtc.RTPCodecParameters
+		want  string // the answer's first codec; "" for a refused line
 	}{
-		{"with opus", true, "opus/48000/2"},
-		{"without opus", false, "G722/8000"},
+		{"opus", true, []webrtc.RTPCodecParameters{opus, g722, pcmu}, "opus/48000/2"},
+		{"offer without opus", true, []webrtc.RTPCodecParameters{g722, pcmu}, "G722/8000"},
+		{"build without opus", false, []webrtc.RTPCodecParameters{opus, g722, pcmu}, "G722/8000"},
+		{"build without opus, no g722", false, []webrtc.RTPCodecParameters{opus, pcmu}, "PCMU/8000"},
+		{"build without opus, nothing else", false, []webrtc.RTPCodecParameters{opus}, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			opusAudio = tt.build
 			media := &webrtc.MediaEngine{}
-			codecs := slices.Clone(decodableAudioCodecs)
-			codecs[0].SDPFmtpLine = "minptime=10;useinbandfec=1" // Chrome's
-			if !tt.opus {
-				codecs = codecs[1:]
-			}
+			codecs := tt.offer
 			for _, codec := range codecs {
 				if err := media.RegisterCodec(codec, webrtc.RTPCodecTypeAudio); err != nil {
 					t.Fatal(err)
@@ -243,6 +247,12 @@ func TestAnswerCarriesOpusForSpeakerAndMicrophone(t *testing.T) {
 			answer, err := device.CreateAnswer(nil)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tt.want == "" {
+				if !strings.Contains(answer.SDP, "a=inactive") {
+					t.Fatalf("the answer takes audio nothing here decodes:\n%s", answer.SDP)
+				}
+				return
 			}
 			_, first, ok := strings.Cut(answer.SDP, "a=rtpmap:")
 			if !ok || !strings.Contains(strings.SplitN(first, "\r\n", 2)[0], tt.want) {

@@ -1,9 +1,11 @@
 package kvm
 
 import (
-	"runtime"
 	"slices"
 	"testing"
+
+	"github.com/jetkvm/kvm/internal/audio"
+	"github.com/jetkvm/kvm/internal/native"
 )
 
 // The JetKVM's build lists every feature, in the order clients have always
@@ -20,9 +22,19 @@ func TestFirmwareFeatures(t *testing.T) {
 		t.Fatalf("features = %v, want %v", names, all)
 	}
 
-	want := slices.Clone(all[:len(all)-1])
-	if runtime.GOARCH != "arm" {
-		want = []string{"hidrpcWheel", "browserAccess", "hostLink", "stunServers", "noAutoUpdate"}
+	var want []string
+	for _, name := range all[:len(all)-1] {
+		switch name {
+		case "refreshRegions", "framePacing":
+			if !native.HasEncoderControl {
+				continue
+			}
+		case "opusAudio":
+			if !audio.HasOpus {
+				continue
+			}
+		}
+		want = append(want, name)
 	}
 	before := approvalsReady.Load()
 	t.Cleanup(func() { approvalsReady.Store(before) })

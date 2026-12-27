@@ -293,6 +293,9 @@ type SessionConfig struct {
 	VideoPlayoutMaxMs uint8
 }
 
+// opusAudio: this build sends and takes Opus (D22).
+var opusAudio = audio.HasOpus
+
 var opusAudioCodec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2,
 	SDPFmtpLine: "minptime=10;useinbandfec=0;stereo=1;sprop-stereo=1"}
 
@@ -317,7 +320,7 @@ func negotiateAudioCodec(offerSDP string, opus bool) webrtc.RTPCodecCapability {
 // codec we support. No-op otherwise; the SDP answer just leaves the audio
 // m-line inactive. The track carries samples only while audio is enabled.
 func (s *Session) attachAudioTrack(offerSDP string) error {
-	codec := negotiateAudioCodec(offerSDP, audio.HasOpus)
+	codec := negotiateAudioCodec(offerSDP, opusAudio)
 	if codec.MimeType == "" {
 		webrtcLogger.Warn().Msg("browser offer has no supported audio codec; audio disabled")
 		return nil
@@ -351,15 +354,13 @@ var dtlsCipherSuites = []dtls.CipherSuiteID{
 // microphone and encodes for its speaker: one media line carries both, so the
 // answer's first codec is the browser's choice for both. Opus first (D14),
 // where the build has it (D22).
-var decodableAudioCodecs = audioCodecs(audio.HasOpus)
-
-func audioCodecs(opus bool) []webrtc.RTPCodecParameters {
+func decodableAudioCodecs() []webrtc.RTPCodecParameters {
 	codecs := []webrtc.RTPCodecParameters{
 		{RTPCodecCapability: opusAudioCodec, PayloadType: 111},
 		{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeG722, ClockRate: 8000}, PayloadType: 9},
 		{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMU, ClockRate: 8000}, PayloadType: 0},
 	}
-	if !opus {
+	if !opusAudio {
 		return codecs[1:]
 	}
 	return codecs
@@ -370,12 +371,19 @@ func preferDecodableAudioCodecs(pc *webrtc.PeerConnection) {
 		if t.Kind() != webrtc.RTPCodecTypeAudio {
 			continue
 		}
-		codecs := decodableAudioCodecs
+		codecs := decodableAudioCodecs()
 		if receiver := t.Receiver(); receiver != nil {
 			// pion keeps a preferred codec only with the parameters that were
 			// negotiated, and Opus has some of the browser's (D14).
 			if negotiated := decodableOf(receiver.GetParameters().Codecs); len(negotiated) > 0 {
 				codecs = negotiated
+			} else if !opusAudio {
+				// The browser offers only Opus: pion would answer with it,
+				// and nothing here could decode the microphone (D22).
+				if err := t.Stop(); err != nil {
+					webrtcLogger.Warn().Err(err).Msg("failed to refuse the browser's audio")
+				}
+				continue
 			}
 		}
 		if err := t.SetCodecPreferences(codecs); err != nil {
@@ -385,10 +393,10 @@ func preferDecodableAudioCodecs(pc *webrtc.PeerConnection) {
 }
 
 // decodableOf returns the codecs of negotiated that decodableAudioCodecs
-// names, in its order.
+// returns, in its order.
 func decodableOf(negotiated []webrtc.RTPCodecParameters) []webrtc.RTPCodecParameters {
 	var codecs []webrtc.RTPCodecParameters
-	for _, want := range decodableAudioCodecs {
+	for _, want := range decodableAudioCodecs() {
 		for _, codec := range negotiated {
 			if strings.EqualFold(codec.MimeType, want.MimeType) {
 				codecs = append(codecs, codec)

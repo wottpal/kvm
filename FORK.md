@@ -429,7 +429,7 @@ It skips HTML comments and fenced code blocks.
 - **Upstream:** not proposed
 - **Files:**
   - `audio.go`
-  - `jsonrpc.go`
+  - `fork_features.go`
   - `webrtc.go`
   - `webrtc_test.go`
   - `internal/audio/capture.go`
@@ -641,7 +641,7 @@ It skips HTML comments and fenced code blocks.
 - **Kind:** feature
 - **Upstream:** not proposed
 - **Files:**
-  - `jsonrpc.go`
+  - `fork_features.go`
   - `internal/native/cgo/ctrl.h`
   - `internal/native/cgo/video.c`
   - `internal/native/cgo_linux_arm.go`
@@ -674,7 +674,7 @@ It skips HTML comments and fenced code blocks.
 - **Upstream:** not proposed
 - **Files:**
   - `webrtc.go`
-  - `jsonrpc.go`
+  - `fork_features.go`
   - `stun_servers.go`
   - `stun_servers_test.go`
   - `go.mod`
@@ -847,7 +847,7 @@ It skips HTML comments and fenced code blocks.
   - [PORTING.md](PORTING.md) is the contract a port has to meet and what is known about the NanoKVM Pro.
   - `getFirmwareFeatures` is a table (`fork_features.go`) and lists what the build can do: a build without the encoder
     backend (`HasEncoderControl`) leaves out `refreshRegions` and `framePacing`, one without libopus (`HasOpus`)
-    `opusAudio`, and negotiates G.722 instead of Opus. The JetKVM's build has both.
+    `opusAudio`, never answers with Opus, and refuses an offer that has nothing else. The JetKVM's build has both.
   - The fork's RPC methods moved, unchanged, out of `jsonrpc.go`, which upstream changes often, into
     `fork_encoder_rpc.go` and `fork_features.go`; the rows in `rpcHandlers` stay.
   - `fork-checks` builds, vets and tests the app on linux/arm64, the NanoKVM Pro's architecture.
