@@ -70,7 +70,6 @@ func (st *sessionTimeoutTest) advance(d time.Duration) {
 
 func (st *sessionTimeoutTest) request(path, cookie string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodGet, path, nil)
-	req.Host = guardedTestHost
 	if cookie != "" {
 		req.AddCookie(&http.Cookie{Name: "authToken", Value: cookie})
 	}
@@ -194,7 +193,8 @@ func TestSessionTimeoutClosesIdleWebRTCSession(t *testing.T) {
 		st.advance(5 * time.Minute)
 		sendHid(session, hidrpc.TypeKeypressKeepAliveReport)
 		sendRPC(session, "getLocalAuthSessionTimeout", "{}")
-		sendRPC(session, "ping", "{}")
+		sendRPC(session, "getDeviceID", "{}")
+		sendRPC(session, "setVideoSchedule", `{"periodUs":16667,"shiftUs":0}`)
 	}
 
 	if !expireIdleLocalAuth() {
@@ -250,7 +250,6 @@ func TestSessionTimeoutInputOfCloudSessionDoesNotKeepLocalLogin(t *testing.T) {
 
 func (st *sessionTimeoutTest) send(method, path, cookie, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Host = guardedTestHost
 	req.Header.Set("Content-Type", "application/json")
 	if cookie != "" {
 		req.AddCookie(&http.Cookie{Name: "authToken", Value: cookie})

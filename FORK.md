@@ -2,19 +2,17 @@
 
 This repository is a fork of [jetkvm/kvm](https://github.com/jetkvm/kvm) (GPL-2.0), the JetKVM device firmware. It
 tunes the video encoder for desktop content, adds the encoder control that the BlitzKVM app uses and streams the
-host's audio as Opus. This file lists
-every **divergence**: each change that makes this fork differ from upstream `dev`. A pull request that adds, changes
+host's audio as Opus. This file lists every **divergence**: each change that makes this fork differ from upstream `dev`. A pull request that adds, changes
 or removes a divergence updates this file in the same pull request.
 
 ## Base
 
 - **Upstream:** [jetkvm/kvm](https://github.com/jetkvm/kvm), branch `dev`
-- **Merge base:** `1de15d1c061e17007cb3bad9c0d490b803eef2bc`, upstream's tag `release/0.5.11` ("fix(auth): keep
-  the logged-out reason when the signaling reconnect comes first" (#1830), 2026-12-03). Upstream tagged 0.5.11 on
-  `dev` itself, so the merge base is upstream `dev` up to that commit; the two `dev` commits after it (#1798, the
-  built-in Tailscale client, and "Bump version to 0.5.12") are not merged.
-- **Fork created:** 2026-10-11. Last upstream sync: 2026-12-04 (`release/0.5.11`; the sync before, 2026-11-02, took
-  `dev` to #1725, the changes of 0.5.10).
+- **Merge base:** `efe1e8d189d4fbd6a220e66ff0126c1eafc98c74`, upstream `dev` at "fix(config): keep the settings when the app
+  stops during a save" (#2040), 2026-12-27: `release/0.5.12` and the 100 `dev` commits after it, which upstream has
+  released only in part, as 0.5.13 pre-releases.
+- **Fork created:** 2026-10-11. Last upstream sync: 2026-12-27 (`dev` to #2040; the sync before, 2026-12-04, took
+  `release/0.5.11`).
 - **Latest release:** `release/0.5.11-fork.2` (see **Releases**).
 
 ## Policy
@@ -72,14 +70,18 @@ It skips HTML comments and fenced code blocks.
   - `.github/workflows/fork-checks.yml`
   - `.github/workflows/release-notify.yml`
   - `scripts/fork/`
+  - `.github/workflows/diagnostics-reminder.yml`
+  - `.github/workflows/release-sync.yml`
 - **What:** the `fork-checks` workflow runs `scripts/fork/audit_divergence.py` on every push to `dev` and every pull
   request. Every file that differs from the merge base with upstream `dev` must be listed under a divergence, every
   listed path must still differ, a directory entry may only name a directory the fork adds, and every workflow file
   must be in the workflow inventory. Run it locally with `python3 scripts/fork/audit_divergence.py` after
   `git fetch upstream dev` (`--staged` audits the index before committing). Since D15 the workflow also runs the fork's
   plain Go tests on linux/386. `scripts/fork/install_guard.sh` is the boot guard for remote installs (see Procedures).
-  Upstream's `release-notify` (0.5.11, #1814) runs only in `jetkvm/kvm`: it comments on the issues that a release
-  fixes, which are upstream's, and refuses the fork's `-fork.<n>` tags.
+  Three of upstream's workflows run only in `jetkvm/kvm`, by a condition the fork adds: `release-notify` (0.5.11,
+  #1814) comments on the issues that a release fixes, `diagnostics-reminder` (0.5.12, #1850) on recovery mode
+  reports, and `release-sync` (#1893) registers a pushed `release/*` tag with upstream's update API. The issues and
+  the API are upstream's, and the fork's `-fork.<n>` tags would fail the first and the last.
 - **Remove when:** never (fork-only).
 
 ### D03 — Color signaling matches the HDMI bridge
@@ -102,12 +104,8 @@ It skips HTML comments and fenced code blocks.
 
 - **Since:** 2026-10-11
 - **Kind:** feature
-- **Upstream:** not proposed
+- **Upstream:** partly shipped after 0.5.12 (#2011, #2013): PLI and FIR get a keyframe
 - **Files:**
-  - `go.mod`
-  - `native.go`
-  - `video.go`
-  - `webrtc.go`
   - `jsonrpc.go`
   - `internal/native/cgo/ctrl.c`
   - `internal/native/cgo/ctrl.h`
@@ -115,33 +113,23 @@ It skips HTML comments and fenced code blocks.
   - `internal/native/cgo/video.h`
   - `internal/native/cgo_linux_arm.go`
   - `internal/native/cgo_other.go`
-  - `internal/native/empty.go`
-  - `internal/native/grpc_clientmethods.go`
-  - `internal/native/grpc_servermethods.go`
-  - `internal/native/interface.go`
-  - `internal/native/proxy.go`
   - `internal/native/video.go`
-  - `internal/native/proto/native.proto`
-  - `internal/native/proto/native.pb.go`
-  - `internal/native/proto/native_grpc.pb.go`
-- **What:** the encoder sends an IDR frame when a client asks for one:
-  - on RTCP PLI or FIR from the browser or app (upstream, since 0.5.11, passes PLI/FIR only to OS Services'
-    sender, which the fork still does too);
-  - when a WebRTC session reaches `connected`, since a handoff joins a running encoder and the first IDR may beat
-    DTLS;
-  - through the JSON-RPC method `requestKeyframe` (no parameters, returns `null`).
-  - Requests are rate-limited to two per second; requests inside the window coalesce into one at its end. PLI/FIR
-    and `requestKeyframe` count only from the current session (a replaced one lingers for a second).
+- **What:** the encoder sends an IDR frame when a client asks for one, and the fork makes sure that it does.
+  - Upstream answers RTCP PLI and FIR itself since #2011, starts a session's video with a keyframe (#2013), and asks
+    for at most one in 300 ms (`video_keyframe.go`). The fork uses all of that; its own requester (two a second, only
+    for the current session) is gone.
+  - The JSON-RPC method `requestKeyframe` (no parameters, returns `null`) goes to upstream's requester, for the
+    current session only.
   - The native side (`video_request_keyframe`) verifies each request by watching the encoder output for an IDR, and
-    keeps the first path that works: `RK_MPI_VENC_RequestIDR` instant (this rockit build rejects it), non-instant (it
-    returns success even when the encoder ignores it), then a one-frame change of the GOP length, which makes MPP
-    resend SPS/PPS with an IDR. A new gRPC method `VideoRequestKeyframe` carries the request to the native process.
-    The wait runs on the monotonic clock, so a wall-clock step (NTP at boot) cannot stretch it.
+    keeps the first path that works: `RK_MPI_VENC_RequestIDR` instant (this rockit build rejects it), non-instant
+    (upstream's only path; it returns success even when the encoder ignores it), then a one-frame change of the GOP
+    length, which makes MPP resend SPS/PPS with an IDR. The wait runs on the monotonic clock, so a wall-clock step
+    (NTP at boot) cannot stretch it, and takes no lock that a stream restart holds.
   - The still refresh (D07) uses the same paths but cannot wait for its own keyframe: a path that is rejected, or
     whose refresh produces no keyframe, moves the shared choice on to the next one.
-- **Why:** without it, a decoder that lost a frame shows corruption until the next periodic keyframe; upstream's 0.5 s
-  GOP bounds that by resending a full keyframe twice a second, which a long GOP cannot afford.
-- **Remove when:** upstream answers PLI/FIR with keyframes.
+- **Why:** without it, a decoder that lost a frame shows corruption until the next periodic keyframe: up
+  to 60 s away here (D07), 10 s upstream.
+- **Remove when:** upstream verifies its keyframe requests and lets a client ask for one.
 
 ### D05 — Encoder tuned for desktop content
 
@@ -156,7 +144,8 @@ It skips HTML comments and fenced code blocks.
 - **What:**
   - **QP range 18–42** (keyframes up to 40) and **texture-adaptive QP off**: AQ steps and row QP deltas are zeroed,
     so the bitrate target decides quality uniformly.
-  - **GOP 4 s** instead of 0.5 s (D07 raises it to 60 s); keyframes come on demand (D04).
+  - **GOP 4 s** instead of upstream's then 0.5 s (10 s since #2011; D07 raises the fork's to 60 s); keyframes come on
+    demand (D04).
   - **Super-frame re-encode** of any frame above 800 KiB (2.5 MiB since D07), below the native frame socket's limit
     in `internal/native/proxy.go` (then 1,036,800 bytes; D07 raises it), which would otherwise end the stream.
   - Env overrides, read once when the native process starts: `JETKVM_VENC_MIN_QP` (8–40), `JETKVM_VENC_MAX_QP`,
@@ -192,6 +181,8 @@ It skips HTML comments and fenced code blocks.
   - `internal/native/proto/native.proto`
   - `internal/native/proto/native.pb.go`
   - `internal/native/proto/native_grpc.pb.go`
+  - `API.md`
+  - `approvals_test.go`
 - **What:** two JSON-RPC methods let a client tune the encoder while it streams:
   - `getVideoEncoderParams` returns the status object below, with the running channel's frame rate, GOP and
     bitrates while it streams.
@@ -213,6 +204,13 @@ It skips HTML comments and fenced code blocks.
   - Overrides belong to the session that set them, and only the current session may set them. The stream keeps
     running across a session handoff, so the main app then restores the defaults it read when the native process
     started; the next client never inherits the previous one's settings. Partial updates are serialised.
+  - A change of the stream quality factor drops the overrides and applies live too, as upstream's does since #2011; the
+    stream restarts only if that fails. Upstream keeps the capture running for 10 s after the last session (#2013),
+    and for VNC viewers: the overrides end with the session, not with the stream.
+  - Upstream's API tokens and MCP (0.5.12, #1834) reach every JSON-RPC method that doesn't say otherwise. The methods
+    that change the encoder, the browser switch (D16), the host link (D17) and the approvals (D20) have upstream's
+    `webui` role, which no token has; the `get…` methods need an admin token. `API.md` is generated from the table
+    (`go test -run TestAPIReferenceIsCurrent -update-api-reference .`).
   - Status object: the parameters, plus `sourceFps`, `encodeFps`, `gopFrames`, `effectiveBitrateKbps`,
     `effectiveMaxBitrateKbps`, `codec` and `streaming`.
 - **Why:** the BlitzKVM app adapts quality to the network (frame rate, bitrate, QP floor) without re-plugging
@@ -225,7 +223,6 @@ It skips HTML comments and fenced code blocks.
 - **Kind:** feature
 - **Upstream:** not proposed
 - **Files:**
-  - `go.mod`
   - `webrtc.go`
   - `internal/native/cgo/ctrl.h`
   - `internal/native/cgo/video.c`
@@ -234,6 +231,7 @@ It skips HTML comments and fenced code blocks.
   - `internal/native/proxy.go`
   - `internal/native/proto/native.proto`
   - `internal/native/proto/native.pb.go`
+  - `internal/videosend/packetizer.h`
 - **What:** half a second after the screen stops changing, one keyframe at QP `stillQp` (default 8) makes the still
   picture near-lossless; the empty P-frames that follow keep it at no cost.
   - **Detection** reads the encoder's own output, never frame pixels. Each P-frame's cost above the empty-frame
@@ -255,8 +253,10 @@ It skips HTML comments and fenced code blocks.
   - **Frame size:** the encoder's stream buffer is 2 bytes per pixel of the mode, capped at 6 MiB, which is also the
     native frame socket's limit (`maxFrameSize`; modes up to 2176×1200 fit), and super frames re-encode above
     2.5 MiB: a refresh sets its QP per block, which the re-encode cannot raise.
-  - **Loss repair:** the NACK responder keeps 4096 packets instead of pion's 1024 (about 1.2 MB, shorter than a
-    refresh keyframe), so a loss early in a large keyframe can still be repaired.
+  - **Loss repair:** 4096 packets are kept to send again instead of 1024 (about 1.2 MB, shorter than a refresh
+    keyframe), so a loss early in a large keyframe can still be repaired: in upstream's own video sender
+    (`internal/videosend`, #2012), which would also hand a longer frame to pion's slower path, and in pion's NACK
+    responder, for the video that goes through TURN.
 - **Why:** P-frames never refine a still picture: the encoder skips blocks whose residual is small, at any QP. Measured
   on the BlitzKVM app's maximum level: light text 53.2 → 60.5 dB, colored text 28.1 → 51.5 dB (with the app's
   color reconstruction), a still screen 0.54 → 0.08 Mbit/s.
@@ -311,7 +311,8 @@ It skips HTML comments and fenced code blocks.
   as `captureMaxBytes`. A mode that does not fit logs its size against the buffers' instead of a bare failure.
   Format detection counts the height padded to 16 lines and reports oversized modes as `out_of_range`.
   The driver can report a larger plane in `VIDIOC_QUERYBUF` than in `sizeimage` (3168×1320 needs 8,414,208 bytes).
-  The capture loop checks that length too and requests blocks without waiting. If setup fails, it releases
+  Upstream refuses modes above 1920×1080×3 bytes since 0.5.11 and gives the blocks back after a failed setup (#1821).
+  The fork's capture loop checks that length too and requests blocks without waiting. If setup fails, it releases
   any blocks it acquired and retries, so a mode change or stop can recover.
 - **Why:** the TC358749's driver runs the CSI link at 109.7 Mpx/s for modes of 33 Hz or less (745 Mbit/s a lane above,
   438.75 at or below). A pixel clock just under that rate drains each line about as fast as it arrives, so any width up to
@@ -325,24 +326,27 @@ It skips HTML comments and fenced code blocks.
 
 - **Since:** 2026-10-13
 - **Kind:** feature
-- **Upstream:** not proposed
+- **Upstream:** shipped its own after 0.5.12 (#2011, #2026); the fork keeps the timing
 - **Files:**
   - `internal/native/cgo/video.c`
-- **What:** after dequeuing frame k, the capture loop hands the encoder the buffer VICAP is writing frame k+1 into (the
-  next one in its ping-pong order), timed so the encoder, which is faster than the HDMI scan-out, trails the capture's
-  writes: at frame k+1's start plus the active picture time (height × line time) minus the fastest recent encode
-  (I-frames encode ~2 ms faster than P-frames), plus 2 ms. The frame then leaves the encoder about when its capture ends,
-  instead of one encode time later. A dequeued buffer that is not the predicted one goes the normal way, logged.
-  `JETKVM_EARLY_SUBMIT_US` overrides the offset (0 turns it off). `JETKVM_TIMING=1` logs capture, frame start → bitstream,
-  handoff, sizes and the encode times and offset every 2 s. The frame's PTS is now its start time (VICAP's capture
-  timestamp, `CLOCK_MONOTONIC`); since upstream 0.5.11 (#1774) that PTS also sets the frame's RTP timestamp, where
-  upstream uses the time its capture loop dequeued the frame.
-- **Why:** on the RV1106 the encoder takes about as long as a frame (15.2 ms at 2400×1012), and it only started once the
+- **What:** upstream's capture loop (since #2011) hands the encoder the buffer that the capture is still writing, timed
+  by a clock it follows from the frames' start times, and encodes a frame again that started later than predicted
+  (#2026). The fork dropped its own loop for it on 2026-12-27 (the maintainer's decision) and keeps, on top:
+  - **Timing:** the encoder starts at the next frame's start plus the active picture time (height × line time) minus
+    the fastest recent encode, plus 2 ms. That is the fastest of either frame type: keyframes encode about 2 ms
+    faster than P-frames, and with a 60 s GOP none is among upstream's last 64 frames, so its 1 ms margin would let a
+    keyframe read lines that have not arrived. An encoder slower than the scan-out also starts early (2 ms after the
+    frame's start); upstream waits for the whole frame there.
+  - **Frames left out** by `maxFps` (D06) or the pacing (D18) are decided once per captured frame, at the moment the
+    early encode would start.
+  - `JETKVM_EARLY_SUBMIT_US` overrides the offset (0 turns the early encode off). `JETKVM_TIMING=1` logs capture, frame
+    start → bitstream, handoff, sizes and the encode times and offset every 2 s.
+- **Why:** (measured with the fork's own loop, before upstream's) on the RV1106 the encoder takes about as long as a frame (15.2 ms at 2400×1012), and it only started once the
   frame was complete. Measured on a Mac host: frame start → bitstream 31.9 → 19.9 ms at 2400×1012@60 and 10.6 ms at
   1280×720@120; key press → screen 89 → 76 ms, pointer 67 → 50 ms (full screen, 40 samples each). A tear probe (frame
   counters at the top, middle and bottom of a page that changes every frame) found no torn frame in ~2000 frames with a
   keyframe every 0.5 s; tearing starts ~1.3 ms below the automatic offset (P-frames ~2 ms below).
-- **Remove when:** never (the hardware path, an ISP/DVBM wrap, needs device-tree changes outside this fork).
+- **Remove when:** upstream times the early encode by frame type.
 
 ### D12 — Wheel reports over HID-RPC, and the firmware feature list
 
@@ -423,7 +427,6 @@ It skips HTML comments and fenced code blocks.
   - `jsonrpc.go`
   - `webrtc.go`
   - `webrtc_test.go`
-  - `internal/audio/alsa_capture_cgo.go`
   - `internal/audio/capture.go`
   - `internal/audio/capture_test.go`
   - `internal/audio/opus_cgo.go`
@@ -431,6 +434,9 @@ It skips HTML comments and fenced code blocks.
   - `internal/audio/opus_stub.go`
   - `internal/native/cgo/.gitignore`
   - `internal/native/cgo/CMakeLists.txt`
+  - `internal/audio/alsa_cgo.go`
+  - `internal/audio/mic.go`
+  - `microphone.go`
 - **What:** the host's USB audio (the UAC1 gadget, 48 kHz stereo) goes out as Opus when the offer has
   `opus/48000/2`, and only while it is not silent.
   - Opus: 48 kHz stereo, 20 ms frames, restricted low delay (CELT only, 5 ms look-ahead), 128 kbit/s VBR,
@@ -448,6 +454,9 @@ It skips HTML comments and fenced code blocks.
     `include/opus/`, which `internal/audio` links on the device (`linux && arm && cgo`); other builds, such as CI's
     host tests and lint, get a stub. Fixed point would need ARMv7 assembly that libopus's CMake build
     does not compile.
+  - **Microphone:** one media line carries the speaker and, since 0.5.12 (#1853), the browser's microphone, and a browser
+    sends the answer's first codec. Upstream limits the answer to G.722 and PCMU, which its microphone decodes; the
+    fork puts Opus first and decodes it there too (libopus, to 16 kHz mono).
   - `getFirmwareFeatures` (D12) lists `opusAudio`.
 - **Why:** upstream sends 50 packets a second as long as audio is on, silence included, as G.722 (16 kHz mono) or
   PCMU (8 kHz mono). Measured on the device (Mac host playing into the gadget): 50 packets and about 128 kbit/s a
@@ -460,77 +469,33 @@ It skips HTML comments and fenced code blocks.
 
 - **Since:** 2026-10-15
 - **Kind:** fix
-- **Upstream:** not proposed
+- **Upstream:** partly shipped in 0.5.12 and after it (see the last item)
 - **Files:**
-  - `go.mod`
-  - `go.sum`
   - `web.go`
   - `web_tls.go`
-  - `web_guard_test.go`
-  - `web_metrics_auth_test.go`
-  - `web_session_timeout_test.go`
   - `ratelimit.go`
   - `local_auth_timeout.go`
-  - `cloud.go`
   - `hidrpc.go`
   - `jsonrpc.go`
   - `terminal.go`
-  - `webrtc.go`
   - `internal/hidrpc/message.go`
   - `internal/hidrpc/message_test.go`
   - `internal/native/cgo/log.h`
   - `internal/websecure/selfsign.go`
   - `internal/websecure/selfsign_test.go`
   - `internal/websecure/store.go`
-  - `internal/redact/`
-  - `internal/webguard/`
   - `pkg/nmlite/hostname.go`
   - `.github/workflows/fork-checks.yml`
-- **What:** a web page on another site can no longer drive the device through the user's browser, and a client can
-  no longer crash the app or fill the device's storage with malformed input.
-  - **WebRTC:** Pion DTLS 3.1.16 includes the fixes for GO-2026-7068 and GO-2026-7069.
-    Remove this version pin when upstream includes those fixes.
-  - **Cross-origin requests** (`internal/webguard`, a middleware on every route of the HTTP and HTTPS servers): a
-    WebSocket handshake or any request but GET, HEAD and OPTIONS from a page of another origin gets a 403, with the
-    rules of Go's `http.CrossOriginProtection` (Go 1.25; the module's `go` version is older): `Sec-Fetch-Site`, which
-    browsers send to HTTPS and `localhost`, decides when present (`same-origin` and `none` pass); without it the
-    `Origin` host must equal the `Host` header, so `null`, another site and a browser extension's origin fail. Upstream
-    accepted signaling WebSockets from any origin (`InsecureSkipVerify`) and JSON bodies sent as `text/plain` forms, so
-    any page the user opened could start a session and type on the host (in noPassword mode, or in password mode with a
-    browser that sends cookies without SameSite) or register the device to another cloud account. Clients that are not
-    browsers send neither header and pass (curl, the BlitzKVM engine), as do the Vite dev proxy and HTTPS reverse
-    proxies that rewrite `Host` (the browser sends `Sec-Fetch-Site: same-origin` there).
-  - **DNS rebinding:** while the device has no password (noPassword mode, or not set up yet), it answers only requests
-    addressed to an IP address, to its own host name, FQDN or mDNS name, in TLS mode custom to a name of the uploaded
-    certificate (a wildcard covers one label: its owner vouches for these names), or to a name under a suffix public
-    DNS does not resolve to an address the page picks: `.local`, `.localhost`, `.home.arpa`, `.alt`, `.test`,
-    `.invalid`, the undelegated `.lan`, `.home`, `.internal`, `.localdomain`, `.intranet`, `.corp`, `.private`, and
-    Tailscale's `.ts.net`. Any other `Host` gets a 403 that says so; a rebinding page uses a public name. Other
-    single-label names are refused, as a resolver may complete them with a search domain. Native clients are held to
-    the same names: Firefox lets a rebinding page set its own User-Agent, so a request cannot prove it is not a
-    browser. In password mode a rebinding page still reaches what needs no login: the login and the Basic auth of
-    `/metrics` (whose failures lock out the user's own address; upstream requires a login for `/metrics` since 0.5.11,
-    #1772) and `/device/status`. The host names are looked up only for a `Host` that is
-    neither an address nor a local name, and the host name setter now takes the lock its getters take. A reverse
-    proxy over plain HTTP must pass the browser's `Host` (nginx: `proxy_set_header Host $host`): browsers send no
-    `Sec-Fetch-Site` there, so with a rewritten `Host` the `Origin` check refuses POSTs and signaling. Rejected
-    requests are logged at info level, as a page can send them in a loop.
-  - **Session cookie:** `SameSite=Strict`. Not `Secure` over HTTPS: the device keeps answering plain HTTP, and a
-    browser would then refuse the HTTP login's cookie. The token is compared in constant time, also by upstream's
-    idle sign-out (0.5.11, #1788: `local_auth_timeout.go`).
+- **What:** a client can no longer crash the app or fill the device's storage with malformed input, guess the password
+  in parallel, or find keystrokes in a log.
+  - The session token is compared in constant time.
   - **Password checks** run one at a time: the limit is checked before and recorded after bcrypt, so parallel
     attempts all passed it. Upstream 0.5.11 (#1773) gave the login, the Basic auth of `/metrics` and of `/developer/`
     one rate-limited check (`checkPassword` in `ratelimit.go`), which the fork serialises. The fork also counts
     changing or turning off the password against that limit (`passwordAccepted`); upstream leaves them out, so that a
     session's mistyped old password can't lock its address out of the login.
-  - **Secrets out of logs:** the Google ID token of a cloud session request; JSON-RPC parameters, with password,
-    passphrase, PSK, secret, token, private-key and OIDC values and the credentials in URLs masked
-    (`internal/redact`; they reached the app log with every failing call, e.g. the MQTT password or the TLS private
-    key); a JSON-RPC message that does not parse (now its length only); HID-RPC bytes, i.e. keystrokes and pasted text,
-    now at debug level only (they went with every "slow message" warning, so with every paste, and an inverted check
-    in `webrtc.go` added them to warnings at the default level). The diagnostics download masks the MQTT password.
-  - **Cloud registration** sets the cloud token only once the Google ID token in the request verified; the running
-    config used to keep the token of a registration that failed there.
+  - **Keystrokes out of logs:** HID-RPC bytes, i.e. keystrokes and pasted text, are logged at debug level only. Upstream
+    still writes them with every message that takes over 200 ms (so with pastes) and with one it can't parse.
   - **Self-signed TLS** (`internal/websecure`): a certificate is minted per TLS server name a client sends, before
     any authentication. Handshakes read the store's map while another wrote it (a fatal concurrent map access: a few
     parallel handshakes with new names ended the app) and could mint two CAs; the store's lock now covers it. After 32
@@ -542,18 +507,21 @@ It skips HTML comments and fenced code blocks.
     device's 32-bit `int`, a step count of 954437177 passed it for a one-byte body and the parser panicked
     (`makeslice: cap out of range`). A panic while handling a message is logged and the message dropped. The
     `fork-checks` workflow runs the fork's plain Go tests on linux/386 for the 32-bit cases.
-  - **Tests:** upstream's root package tests run on x86 since 0.5.11; those of `/metrics` and the idle sign-out that
-    run without a password address the device by IP (`guardedTestHost`), as the DNS rebinding guard refuses
-    httptest's `example.com`. The fork's `web_guard_test.go` and `stun_servers_test.go` run there too.
   - **Terminal:** the `terminal` channel's root shell runs only in developer mode. The web UI opens the channel with
     every session but shows the terminal only in developer mode, while the device started a shell for every session.
     The shell starts when the channel opens in developer mode, else with the first message once it is on (with the
     last window size the client sent), and ends when developer mode is turned off. This narrows what a session starts
     by default; it is not an access boundary, since a session can turn developer mode on.
   - **Native logs:** messages are formatted with `snprintf`, truncated at the 1 KiB buffer instead of overflowing it.
+  - **Now upstream's** (the fork's versions, `internal/redact` and most of `internal/webguard`, were removed on
+    2026-12-27): requests and WebSockets from other origins (#1886; it compares `Origin` with `Host` only, so an HTTPS
+    proxy must pass the browser's `Host` on), names the device answers to without a password (#1934: its own, its DHCP
+    lease's, Tailscale's and NetBird's, and those in Settings › Password and HTTPS; any other gets a 421. The fork had
+    let every `.lan`, `.home` or `.internal` name through, and those of an uploaded certificate), the
+    `SameSite=Strict` cookie, RPC parameters and the MQTT password (#1841), cloud registration (#1885), Pion DTLS
+    3.1.16 (#1952).
 - **Why:** the device holds a keyboard, a mouse and a screen of the host: whoever drives a session controls that
-  computer. The browser is the client most exposed to other sites, and noPassword mode was open to every page the
-  user visited, not just to the LAN.
+  computer, and the device has to stay up to be of use.
 - **Remove when:** each item when upstream ships an equivalent.
 
 ### D16 — Browser access switch
@@ -581,8 +549,10 @@ It skips HTML comments and fenced code blocks.
     over SSH takes effect at once. It is not a configuration key: stock firmware ignores it, so going back to it turns
     browser access on again, and a factory reset removes it. Sessions already running stay; the cloud's sessions
     (`app.jetkvm.com`) do not go through the device's web servers and are not affected.
+  - **Not** upstream's "Local network access" (after 0.5.12, #1935), which closes the web servers to the whole local
+    network, native clients included, and leaves Tailscale, WireGuard, NetBird and the cloud. The two are independent.
 - **Why:** the web UI is how other sites reach the device through the user's browser (cross-site requests, DNS
-  rebinding, a malicious extension; see D15). Someone who only uses a native client can take that surface away.
+  rebinding, a malicious extension). Someone who only uses a native client can take that surface away.
 - **Remove when:** upstream ships an equivalent switch.
 
 ### D17 — Host link
@@ -605,24 +575,29 @@ It skips HTML comments and fenced code blocks.
   - `go.mod`
   - `go.sum`
   - `.github/workflows/fork-checks.yml`
+  - `internal/usbgadget/layout.go`
 - **What:** an opt-in USB network link to the computer that a client uses to reach the computer's SSH server; BlitzKVM
   syncs a Mac's clipboard over it with nothing installed on the Mac but a key (Remote Login on).
   - **Gadget:** a CDC-NCM function (`ncm.usb0`, after the existing functions), which macOS, Windows and Linux drive
     with their own drivers. Every JetKVM uses the same locally administered MACs, `02:4a:4b:00:00:01` (device) and
     `02:4a:4b:00:00:02` (computer): each link is point-to-point, and the computer keeps a stable source address to
     restrict a key to (`from="fe80::4a:4bff:fe00:1%*"`).
-  - **Endpoints:** the function comes after upstream's own and before OS Services' FunctionFS function (upstream
-    0.5.11, #1769; order 4900 of 5000), and declares its two IN endpoints. OS Services then counts them when it
-    decides whether its bulk endpoint needs a spare one before it (endpoints 6 and 8 of the RV1106 controller lose
-    data after a re-enumeration), and turning OS Services on doesn't move the link's endpoints. The controller has 9
-    IN endpoints: with the serial console and the link on, none is left for OS Services, which is then left out of
-    the gadget (logged) instead of failing its bind, which would take the whole gadget, keyboard included, with it.
+  - **Endpoints:** the controller has 9 IN endpoints, of which 6 and 8 lose data after a re-enumeration. Upstream's
+    planner (after 0.5.12, `layout.go`) orders the functions so that nothing that matters gets one of those; the link
+    takes part in it with two IN endpoints that both matter (a computer brings the link up on the notification). For
+    the link the planner may also go before mass storage: with the standard devices and sound on, the link gets 4 and
+    5, sound's idle endpoint 6 and mass storage 7. (Until `release/0.5.11-fork.2` the link's data went over 6.)
+  - **What doesn't fit** is left out of the gadget, never the keyboard, the mice or mass storage: first the camera, then
+    the microphone (both on by default on a new KVM since #1956; an update leaves them off), then the link's
+    notification endpoint may be one that loses data (sound off, or the serial console on), last OS Services. The web
+    UI's own check doesn't know the link, so it may show a camera as on that the gadget leaves out.
     For OS Services, turning the link on or off is a restart of the KVM's USB device, like upstream's device changes.
   - **Isolation:** the kernel never configures an address on the interface: its IPv6 is off there, and its IPv4
     answers no ARP (`IFF_NOARP`, `arp_ignore=8`) and accepts no packet (`rp_filter=1`: with no address or route on
     the interface, every packet fails the check). None of the device's services (web servers, SSH, mDNS) is
-    reachable from the computer. `internal/hostlink` runs its own IPv6 and TCP stack (gVisor's netstack, pinned to
-    `20250205023644-9414b50a5633`, the last one whose module builds with Go 1.25) on the interface's frames through a
+    reachable from the computer. Upstream's NetBird client loosens that filter on every interface while it runs, so the
+    supervisor sets it back within 5 s (`Isolate`). `internal/hostlink` runs its own IPv6 and TCP stack (gVisor's
+    netstack, the version upstream's Tailscale client needs) on the interface's frames through a
     packet socket. The stack listens on port 4022 for the computer's report and port 4023 for its approval daemon
     (D20). gVisor's `fdbased`
     link endpoint fails every multi-buffer packet with `EMSGSIZE` on 32-bit ARM, so the frames go through a channel
@@ -768,9 +743,9 @@ It skips HTML comments and fenced code blocks.
   - **Screen:** with each request the broker sends one picture of the computer's screen, signed with its key
     (`VideoGrabFrame`: the capture loop copies the next frame it dequeues, between `DQBUF` and `QBUF`, from the
     dma-buf it maps for that, 2x2-averaged down to at most 640x480 YUYV; the app makes it a full-range JPEG of at most
-    64 KiB). The wait uses the monotonic clock. With no session the app starts the shared capture and encoder
-    for that grab alone and stops them again, re-arming the sleep
-    timer; a session's pause (virtual media) is kept. The grab logs its size and time (`grab: …`). One grab at a time;
+    64 KiB). The wait uses the monotonic clock. With no session, VNC viewer or screenshot the app
+    starts the shared capture and encoder for that grab alone and lets go of them again the way upstream does, which
+    re-arms the sleep timer; a session's pause (virtual media) is kept. The grab logs its size and time (`grab: …`). One grab at a time;
     a request that comes while one runs goes without, and so does one while OS Services' video owns the display
     (upstream 0.5.11, #1769), which keeps the hardware capture stopped: no capture is started for it.
   - **Keyboard and pointer:** for an approved screen request the computer's daemon sends steps (a click as a fraction
@@ -782,8 +757,15 @@ It skips HTML comments and fenced code blocks.
     without logging keys (not even a failed write's trace) and outside upstream's timing log (0.5.11,
     `GET /webrtc/stats?timing=`), which any session can start and read. Session reports take a read lock around that check, so
     none in flight lands mid-typing. Caps Lock is turned off before characters are typed. A secret is typed a
-    character at a time; the daemon can abort between characters and learns how many were typed. Any failed key
+    character at a time; the daemon can abort between characters and learns how many were typed. Upstream's
+    Wake, which taps Shift since #1996, leaves the tap out meanwhile, and so do its MCP tools, VNC and typed
+    text, which use the session's functions. Any failed key
     write counts, also a transient one, and a click needs the absolute pointer on (USB devices).
+  - **Agents:** upstream's API tokens and MCP (0.5.12) can hold a computer's keyboard and pointer, but can't turn
+    approvals on or off or change the link they use (D06). An agent with a control token can still click a prompt on the
+    screen itself, as anyone with a session can.
+  - **HPKE** comes from Go's standard library (`crypto/hpke`, Go 1.26) since 2026-12-27: upstream's NetBird client
+    replaces `circl`, which the broker used, with a fork of it from 2023. The protocol's test vectors are unchanged.
   - **API:** `getApprovalsState` (broker identity, roster sequence, approvers, the connected target, pending count,
     recent events without secrets) and `setApprovalsEnabled` (`{"enabled": bool, "roster": envelope}`; on needs the
     host link on). `setHostLinkState` refuses to turn the link off while approvals are on. Listed as `approvals` by
@@ -816,6 +798,8 @@ It skips HTML comments and fenced code blocks.
     install command. Checking for updates (`getUpdateStatus`, MQTT's update entity) is unchanged.
   - The setting keeps its saved value: the web UI still shows and saves it (the fork doesn't change the UI), and stock
     firmware honors it again after a rollback.
+  - Upstream skips its rollout stages for an update that someone asks for (#1917), so Check for Updates in the web UI
+    offers upstream's newest release at once.
   - System (rootfs) updates no longer install by themselves either; a manual update brings them, with upstream's app.
   - OS Services (upstream 0.5.11, off by default) updates the OS Services app on the computer by itself while the
     setting is on; that is the computer's software, not the device's, and stays as upstream has it.
@@ -843,6 +827,8 @@ upstream sync cannot start running in this fork unnoticed.
 | `build.yml`          | upstream   | enabled                                 |
 | `lint.yml`           | upstream   | enabled                                 |
 | `release-notify.yml` | upstream   | its job runs only in `jetkvm/kvm` (D02) |
+| `release-sync.yml`   | upstream   | its job runs only in `jetkvm/kvm` (D02) |
+| `diagnostics-reminder.yml` | upstream | its job runs only in `jetkvm/kvm` (D02) |
 | `fork-checks.yml`    | fork (D02) | enabled                                 |
 
 ## Releases
@@ -868,7 +854,7 @@ upstream sync cannot start running in this fork unnoticed.
 Fork releases are tagged `release/<upstream version>-fork.<n>`, for example `release/0.5.10-fork.1`, where
 `<upstream version>` is the latest upstream release whose changes the merge base holds (upstream released 0.5.10
 from a branch, so a release tag need not be in `dev`; 0.5.11 is tagged on `dev`). The binary itself is built with that version
-(`make build_release VERSION=0.5.11`): a `-dev` or other pre-release version sorts below the release, and the web UI
+(`make build_release VERSION=0.5.12`): a `-dev` or other pre-release version sorts below the release, and the web UI
 would offer the release as an update. Builds before `release/0.5.10-fork.1` update themselves: with auto-update on, the
 next upstream release replaced them (D21).
 
@@ -890,7 +876,7 @@ On Apple silicon with Docker or OrbStack:
 ```sh
 bash -c 'source scripts/build_utils.sh && build_docker_image'   # linux/amd64 buildkit image (Rosetta)
 nvm use "$(cat ui/.nvmrc)" && make frontend                      # Node 22, embedded via go:embed
-make build_release VERSION=0.5.11                                # bin/jetkvm_app, ARM uClibc
+make build_release VERSION=0.5.12                                # bin/jetkvm_app, ARM uClibc
 ```
 
 `ghcr.io/jetkvm/buildkit` refuses anonymous pulls, so the image is built locally from `Dockerfile.build` (Go 1.26.10
@@ -935,16 +921,22 @@ copy files with `ssh ... "cat > file" < file`.
      link's; the RV1106 controller has 9 IN endpoints (D17).
    - Video: whatever starts the hardware capture must respect a new owner of the display (OS Services' video, D20's
      screen grab).
-   - Tests: upstream's root package tests run on x86 in `build.yml` since 0.5.11; an `httptest` request without a
-     password must address the device by IP, or D15's DNS rebinding guard answers 403.
+   - Tests: upstream's root package tests run on x86 in `build.yml` since 0.5.11.
+
+   Learned in the 0.5.12 sync:
+   - RPC: a new method of the fork gets a role on purpose (`Role` in `rpcHandlers`). Without one, an admin API token,
+     and so an AI agent, may call it.
+   - Modules: a `replace` in upstream's `go.mod` applies to the fork's code too, also in `third_party/`.
+   - Network: a new VPN client may change kernel settings that the host link's isolation needs (`Isolate`, D17).
+   - Audio: pion keeps a preferred codec only with exactly the negotiated parameters (D14).
+   - Workflows: look at each new one's trigger. A `release/*` tag of the fork starts upstream's release jobs.
 
 ## Rollback notes
 
 - **Firmware:** install upstream's `jetkvm_app` the same way (the backup, or the release binary with its `.sha256`
   and `.sig`). The fork adds no configuration keys (encoder overrides live in memory), so the stock app starts from
   the same configuration; it ignores D16's flag file.
-- **D15:** stock firmware drops these protections again; the session cookie stays valid (the token is unchanged)
-  and the TLS certificates already minted stay in the store.
+- **D15:** stock firmware drops these protections again; the TLS certificates already minted stay in the store.
 - **D16:** stock firmware answers browsers again whatever the flag says. `rm /userdata/jetkvm/browser-access.off`
   (SSH in developer mode) turns browser access back on without BlitzKVM.
 - **D17:** stock firmware drops the USB network function whatever the flag says (the computer re-enumerates once).

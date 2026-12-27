@@ -64,19 +64,31 @@ const (
 	// SPS and PPS (and VPS) kept from the stream for keyframes that come
 	// without them.
 	videoParameterSetsMax = 1024
-	// Static targets sent in video.config when the settings name none.
-	videoKbps720p  = 5000
-	videoKbps1080p = 8000
-	videoKbps1440p = 12000
-	// The hardware path's ceiling for any target.
-	videoKbpsMax = 12000
-	videoFPSMax  = 60
+	// Static targets sent in video.config when the settings name none. The
+	// network's estimate lowers them on a route that carries less.
+	videoKbps720p  = 10000
+	videoKbps1080p = 15000
+	videoKbps1440p = 20000
+	// The ceiling for any target.
+	videoKbpsMax = 20000
+	videoFPSMax  = 120
+	// The KVM display offers 2160p at 60 Hz only.
+	videoFPSMax4K = 60
 	// The uplink holds the stream back when frames wait for a slot this
 	// share of the time (permille) in this many intervals in a row.
 	videoPressurePermille    = 250
 	videoPressureIntervals   = 3
 	videoPressureSentPercent = 85
 	videoErrorMax            = 96
+
+	// SnapshotTimeoutMS: the KVM abandons a video.snapshot this long after
+	// the end of its settle_ms.
+	SnapshotTimeoutMS = 5000
+	// The largest image the KVM takes from video.image; a larger one fails
+	// the request.
+	snapshotImageMax = 4 * 1024 * 1024
+	// The KVM abandons an accessibility.get after this long.
+	accessibilityTimeoutMS = 10000
 )
 
 // What the browser's terminal shows when its session ends.
@@ -118,6 +130,8 @@ type Settings struct {
 	TerminalEnabled  bool
 	FilesEnabled     bool
 	VideoEnabled     bool
+	// The sender may describe the screen (Accessibility service).
+	AccessibilityEnabled bool
 	// Empty lets the sender select.
 	CaptureDisplay string
 	Width          uint32
@@ -170,6 +184,9 @@ type Platform interface {
 	// or none. It returns false when it does not fit; the session then
 	// ends, as the KVM ends it when a write does not complete in 2 seconds.
 	Write(envelope, head, body []byte) bool
+	// TryWrite is Write for a message that the session can do without: it
+	// does not wait for room, and false does not end the session.
+	TryWrite(envelope, head, body []byte) bool
 	// SessionEnded: the transport drops what is queued for the IN endpoint
 	// and stops reading OUT until the next RESET.
 	SessionEnded(reason string)
@@ -209,6 +226,22 @@ type FilePlatform interface {
 	FileDone(dropID, transferID uint32, status FileStatus, path string, last bool)
 }
 
+// SnapshotPlatform takes still images of service video.
+type SnapshotPlatform interface {
+	// SnapshotDone: a video.snapshot finished: the sender answered, the
+	// request timed out, or the session or the video service went away. The
+	// image is the platform's.
+	SnapshotDone(requestID uint32, image SnapshotImage)
+}
+
+// AccessibilityPlatform reads what the target's display shows.
+type AccessibilityPlatform interface {
+	// AccessibilityDone: an accessibility.get finished: the sender answered,
+	// the request timed out, or the session, the service or its setting went
+	// away. The tree is the platform's. A cancelled request gets no call.
+	AccessibilityDone(requestID uint32, tree AccessibilityTree)
+}
+
 // VideoFrame is one access unit of service video, handed to FrameCommit.
 type VideoFrame struct {
 	// Data is the reserved slot up to its length, the SPS and PPS the KVM
@@ -234,16 +267,18 @@ type VideoFrame struct {
 type VideoPlatform interface {
 	NowUS() int64
 	// DisplayPresent stops hardware capture and presents the KVM display
-	// to the target: width x height preferred, an EDID with this serial.
+	// to the target: width x height preferred, an EDID with this serial. A
+	// fast display has a refresh rate above 60 Hz where the size allows it.
 	// It returns false when the display cannot be presented. The platform
 	// reports progress with DisplayStatus.
-	DisplayPresent(width, height, serial uint32) bool
+	DisplayPresent(width, height, serial uint32, fast bool) bool
 	// DisplayRestore removes the KVM display and restarts hardware capture.
 	DisplayRestore()
+	VideoWanted() bool
 	// VideoStream: a coded sequence starts. It returns the bytes one access
 	// unit of the stream may take, or 0 when the KVM cannot show it.
 	VideoStream(width, height, fps uint32, codec Codec) int
-	// VideoStopped: service video stopped for a switch to hardware capture.
+	// VideoStopped: service video stopped.
 	VideoStopped()
 	// FrameReserve is a slot for one access unit of length bytes. nil with
 	// busy: every slot is taken, try again; nil without: no viewer takes
@@ -273,8 +308,18 @@ type KeyframePlatform interface {
 type VideoNetwork struct {
 	// Adaptive: the target follows the receiver feedback.
 	Adaptive bool
+	// NewRoute: the first call for another browser. Nothing is known yet
+	// about the route to it.
+	NewRoute bool
 	// Interval: an interval of about a second ended since the last call.
-	Interval     bool
+	Interval bool
+	// The browser's reports about the interval. Lossy: it lost a part.
+	// Slower: its estimate went down to less than it was sent, as when a
+	// queue on the route grows. Clear: it reported its loss, and nothing
+	// speaks against a higher bitrate. None is set without a report.
+	Clear, Lossy, Slower bool
+	// The route just lost more than the platform sends again.
+	Overrun      bool
 	EstimateKbps uint32
 	Cut          bool
 	SentKbps     uint32
@@ -418,13 +463,15 @@ type videoRecovery struct {
 
 // Session is the KVM side of one OS Services USB function.
 type Session struct {
-	p        Platform
-	terminal TerminalPlatform
-	files    FilePlatform
-	video    VideoPlatform
-	gap      VideoGapPlatform
-	keyframe KeyframePlatform
-	network  VideoNetworkPlatform
+	p         Platform
+	terminal  TerminalPlatform
+	files     FilePlatform
+	video     VideoPlatform
+	gap       VideoGapPlatform
+	keyframe  KeyframePlatform
+	network   VideoNetworkPlatform
+	snapshots SnapshotPlatform
+	reader    AccessibilityPlatform
 
 	settings Settings
 
@@ -454,6 +501,8 @@ type Session struct {
 	senderInfoValid bool
 	senderVersion   string
 	displays        []string
+	// The capture_display of the last session.config.
+	configDisplay   string
 	fingerprint     string
 	sessionMessages uint32
 	serviceFaulted  [serviceCount]bool
@@ -482,6 +531,15 @@ type Session struct {
 	update        Update
 	nextUpdateID  uint32
 
+	// Accessibility service.
+	accessibilityRegistered bool
+	accessibility           treeRequest
+	nextAccessibilityID     uint32
+
+	// The open video.snapshot.
+	snapshot       snapshotRequest
+	nextSnapshotID uint32
+
 	// Video service: the sender's registration.
 	videoRegistered    bool
 	videoCodecFlags    uint32
@@ -497,6 +555,19 @@ type Session struct {
 	videoSenderEnabled  bool
 	videoDisablePending bool
 	videoStreamStarted  bool
+	// The browser's picture period, and the period of the last
+	// video.schedule: both 0 without a schedule. The frame-rate cap of the
+	// last video.config.
+	videoPeriodUS     uint32
+	videoPeriodSentUS uint32
+	videoConfigFPS    uint32
+	// The display changed during the stream, and a disabled status can still
+	// be about the old one: until videoDisplayChangeMS after videoDisplayMS,
+	// the time of the video.config for the new one.
+	videoDisplayChange bool
+	videoDisplayMS     int64
+	// The display presented last is the fast one.
+	videoFastDisplay bool
 	// The codec changed while video showed; enabled statuses of the old
 	// codec are stale until one of the new codec arrives.
 	videoCodecChanging bool
@@ -550,9 +621,14 @@ type Session struct {
 	videoDisplayHeld    bool
 	recovery            videoRecovery
 	videoSwitchRefunded bool
+	videoShownMS        int64
 	videoPTSValid       bool
 	videoPTSUS          uint64
 	VideoCounters       VideoCounters
+
+	// The KVM's HDMI input has no source (HDMISource).
+	hdmiAbsent bool
+	hdmiSeenMS int64
 
 	Counters      Counters
 	LastEndReason string
@@ -560,7 +636,8 @@ type Session struct {
 
 // New makes a session with no USB session in progress. The platform may also
 // implement TerminalPlatform, FilePlatform, VideoPlatform, VideoGapPlatform,
-// KeyframePlatform and VideoNetworkPlatform.
+// KeyframePlatform, VideoNetworkPlatform, SnapshotPlatform and
+// AccessibilityPlatform.
 func New(p Platform, settings Settings) *Session {
 	s := &Session{
 		p:                    p,
@@ -579,8 +656,11 @@ func New(p Platform, settings Settings) *Session {
 	s.gap, _ = p.(VideoGapPlatform)
 	s.keyframe, _ = p.(KeyframePlatform)
 	s.network, _ = p.(VideoNetworkPlatform)
+	s.snapshots, _ = p.(SnapshotPlatform)
+	s.reader, _ = p.(AccessibilityPlatform)
 	// A STATUS before the first RESET has a token too.
 	s.fillToken(s.token[:])
+	s.hdmiSeenMS = s.nowMS()
 	return s
 }
 
@@ -611,6 +691,7 @@ func (s *Session) clearVideo() {
 	s.videoSenderEnabled = false
 	s.videoDisablePending = false
 	s.videoStreamStarted = false
+	s.videoPeriodSentUS = 0
 	s.videoResetPending = false
 	s.videoCodecChanging = false
 	s.videoError = ""
@@ -625,6 +706,7 @@ func (s *Session) clearRegistrations() {
 	s.fileReceive = false
 	s.updateInstall = false
 	s.updatePackage = ""
+	s.accessibilityRegistered = false
 	s.clearVideo()
 	s.serviceFaulted = [serviceCount]bool{}
 }
@@ -648,6 +730,8 @@ func (s *Session) endSession(reason string) {
 	s.endTerminals(terminalDisconnected, false)
 	s.endTransfers(FileFailed, false)
 	s.endUpdate(UpdateFailed, "the OS Services session ended", false)
+	s.failSnapshot()
+	s.failAccessibility()
 	s.clearRegistrations()
 	s.senderInfoValid = false
 	s.senderVersion = ""
@@ -667,9 +751,13 @@ func (s *Session) endSession(reason string) {
 // writeMessage queues one message of a head and a body; false when it did
 // not fit. The caller ends the session then.
 func (s *Session) writeMessage(service, kind uint16, head, body []byte) bool {
+	return s.writeWith(s.p.Write, service, kind, head, body)
+}
+
+func (s *Session) writeWith(write func(envelope, head, body []byte) bool, service, kind uint16, head, body []byte) bool {
 	var envelope [EnvelopeLen]byte
 	putEnvelope(envelope[:], service, kind, uint32(len(head)+len(body)))
-	if !s.p.Write(envelope[:], head, body) {
+	if !write(envelope[:], head, body) {
 		return false
 	}
 	s.Counters.BytesOut += uint64(EnvelopeLen + len(head) + len(body))
@@ -684,7 +772,23 @@ func (s *Session) sendMessage(service, kind uint16, payload []byte) bool {
 	return true
 }
 
+// captureDisplay is the display session.config names: the user's choice, or
+// with no choice and no HDMI source the first display of session.info.
+func (s *Session) captureDisplay() string {
+	if s.hdmiAbsent && len(s.displays) != 0 && s.settings.CaptureDisplay == "" {
+		return s.displays[0]
+	}
+	return s.settings.CaptureDisplay
+}
+
+func (s *Session) updateCaptureDisplay() {
+	if s.link == linkOpen && s.captureDisplay() != s.configDisplay {
+		s.sendSessionConfig()
+	}
+}
+
 func (s *Session) sendSessionConfig() bool {
+	s.configDisplay = s.captureDisplay()
 	config, err := json.Marshal(struct {
 		TerminalEnabled bool   `json:"terminal_enabled"`
 		FilesEnabled    bool   `json:"files_enabled"`
@@ -694,8 +798,16 @@ func (s *Session) sendSessionConfig() bool {
 		DisplayModeBySender bool `json:"display_mode_by_sender"`
 		// This KVM takes the primary-selection flag in
 		// clipboard.capabilities (ClipboardFlagPrimary).
-		ClipboardPrimary bool `json:"clipboard_primary"`
-	}{s.settings.TerminalEnabled, s.settings.FilesEnabled, s.settings.CaptureDisplay, true, true})
+		ClipboardPrimary     bool `json:"clipboard_primary"`
+		AccessibilityEnabled bool `json:"accessibility_enabled"`
+		// This KVM takes the snapshot flag in video.capabilities
+		// (videoFlagSnapshot).
+		VideoSnapshot bool `json:"video_snapshot"`
+		// This KVM takes the schedule flag in video.capabilities
+		// (VideoFlagSchedule).
+		VideoSchedule bool `json:"video_schedule"`
+	}{s.settings.TerminalEnabled, s.settings.FilesEnabled, s.configDisplay, true, true,
+		s.settings.AccessibilityEnabled, true, true})
 	if err != nil {
 		s.endSession("session.config: " + err.Error())
 		return false
@@ -740,7 +852,11 @@ func (s *Session) faultService(service uint16, reason string) {
 		s.updateInstall = false
 		s.updatePackage = ""
 		s.endUpdate(UpdateFailed, reason, true)
+	case ServiceAccessibility:
+		s.accessibilityRegistered = false
+		s.failAccessibility()
 	case ServiceVideo:
+		s.failSnapshot()
 		// Back to hardware capture first: a failed write ends the session.
 		registered := s.videoRegistered
 		s.videoRegistered = false
@@ -845,6 +961,7 @@ func (s *Session) handleSessionInfo(payload []byte) {
 	if changed {
 		s.notifyState()
 	}
+	s.updateCaptureDisplay()
 }
 
 func (s *Session) handleSession(payload []byte) {
@@ -911,6 +1028,8 @@ func (s *Session) dispatch(payload []byte) {
 		s.handleFile(payload)
 	case ServiceUpdate:
 		s.handleUpdate(payload)
+	case ServiceAccessibility:
+		s.handleAccessibility(payload)
 	default:
 		s.Counters.MessagesSkipped++
 	}
@@ -923,7 +1042,8 @@ func keepsPayload(service, kind uint16) bool {
 	case ServiceSession:
 		return kind >= sessionHello && kind <= sessionInfo
 	case ServiceVideo:
-		return kind == videoCapabilities || kind == videoStatus || kind == videoConfig || kind == videoRequestKeyframe
+		return kind == videoCapabilities || kind == videoStatus || kind == videoConfig || kind == videoRequestKeyframe ||
+			kind == videoSnapshot || kind == videoImage || kind == videoSchedule
 	case ServiceClipboard:
 		return (kind >= clipboardCapabilities && kind <= clipboardStatus) || kind == clipboardConfig
 	case ServiceTerminal:
@@ -932,6 +1052,8 @@ func keepsPayload(service, kind uint16) bool {
 		return kind >= fileCapabilities && kind <= fileCancel
 	case ServiceUpdate:
 		return kind >= updateCapabilities && kind <= updateCancel
+	case ServiceAccessibility:
+		return kind >= accessibilityCapabilities && kind <= accessibilityTree
 	}
 	return false
 }
@@ -1241,6 +1363,12 @@ func (s *Session) Tick() {
 			s.p.ClipboardDone(r.requestID, ClipboardFailed, false, nil, false)
 		}
 	}
+	if s.snapshot.id != 0 && now >= s.snapshot.deadlineMS {
+		s.failSnapshot()
+	}
+	if s.accessibility.id != 0 && now >= s.accessibility.deadlineMS {
+		s.failAccessibility()
+	}
 	// An answer that never came may still have started a shell, so the
 	// timeout closes it on the sender too.
 	for i := range s.terminals {
@@ -1285,6 +1413,9 @@ func (s *Session) ApplySettings(settings Settings) {
 	if previous.TerminalEnabled && !settings.TerminalEnabled {
 		s.endTerminals(terminalDisabled, false)
 	}
+	if !settings.AccessibilityEnabled {
+		s.failAccessibility()
+	}
 	if previous.FilesEnabled && !settings.FilesEnabled {
 		s.endTransfers(FileFailed, true)
 		if s.link != linkOpen {
@@ -1293,7 +1424,8 @@ func (s *Session) ApplySettings(settings Settings) {
 	}
 	if previous.TerminalEnabled != settings.TerminalEnabled ||
 		previous.FilesEnabled != settings.FilesEnabled ||
-		previous.CaptureDisplay != settings.CaptureDisplay {
+		previous.AccessibilityEnabled != settings.AccessibilityEnabled ||
+		s.captureDisplay() != s.configDisplay {
 		if !s.sendSessionConfig() {
 			return
 		}
@@ -1355,6 +1487,8 @@ type State struct {
 	StreamFPS       uint32
 	StreamCodec     Codec
 	StreamStarted   bool
+	// The stream follows VideoSchedule.
+	StreamSchedule bool
 }
 
 // State returns what the browser shows.
@@ -1384,6 +1518,7 @@ func (s *Session) State() State {
 	if st.VideoRegistered {
 		st.VideoCodecFlags = s.videoCodecFlags
 	}
+	st.StreamSchedule = s.videoAccepting() && s.videoCodecFlags&VideoFlagSchedule != 0
 	st.SenderInfo = connected && s.senderInfoValid
 	if st.SenderInfo {
 		st.SenderVersion = s.senderVersion

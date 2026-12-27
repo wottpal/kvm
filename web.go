@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/pprof"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,7 +31,6 @@ import (
 	"github.com/jetkvm/kvm/internal/logging"
 	"github.com/jetkvm/kvm/internal/supervisor"
 	"github.com/jetkvm/kvm/internal/timinglog"
-	"github.com/jetkvm/kvm/internal/webguard"
 	"github.com/pion/webrtc/v4"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -43,10 +44,13 @@ import (
 var staticFiles embed.FS
 
 type WebRTCSessionRequest struct {
-	Sd         string   `json:"sd"`
-	OidcGoogle string   `json:"OidcGoogle,omitempty"`
-	IP         string   `json:"ip,omitempty"`
-	ICEServers []string `json:"iceServers,omitempty"`
+	Sd                string   `json:"sd"`
+	OidcGoogle        string   `json:"OidcGoogle,omitempty"`
+	IP                string   `json:"ip,omitempty"`
+	ICEServers        []string `json:"iceServers,omitempty"`
+	VideoPlayoutMaxMs uint8    `json:"videoPlayoutMaxMs,omitempty"`
+
+	ThroughTunnel bool `json:"-"`
 }
 
 type SetPasswordRequest struct {
@@ -126,6 +130,15 @@ func setupRouter() *gin.Engine {
 		staticFS.(fs.ReadDirFS),
 	))
 
+	r.Use(func(c *gin.Context) {
+		if target := tailscaleCert.httpsRedirect(c.Request); target != "" {
+			c.Redirect(http.StatusTemporaryRedirect, target)
+			c.Abort()
+			return
+		}
+		c.Next()
+	})
+
 	// Security headers middleware
 	r.Use(func(c *gin.Context) {
 		c.Header("X-Frame-Options", "DENY")
@@ -135,7 +148,8 @@ func setupRouter() *gin.Engine {
 	})
 
 	r.Use(browserAccessMiddleware())
-	r.Use(browserGuardMiddleware())
+	r.Use(hostNamesMiddleware())
+	r.Use(sameOriginMiddleware())
 
 	// Add a custom middleware to set cache headers for images
 	// This is crucial for optimizing the initial welcome screen load time
@@ -169,7 +183,7 @@ func setupRouter() *gin.Engine {
 	})
 
 	// Public routes (no authentication required)
-	r.POST("/auth/login-local", handleLogin)
+	r.POST("/auth/login-local", jsonBodyMiddleware(), handleLogin)
 
 	// We use this to determine if the device is setup
 	r.GET("/device/status", handleDeviceStatus)
@@ -178,12 +192,16 @@ func setupRouter() *gin.Engine {
 	r.GET("/approvals/v1/ws", handleApprovalsWS)
 
 	// We use this to setup the device in the welcome page
-	r.POST("/device/setup", handleSetup)
+	r.POST("/device/setup", jsonBodyMiddleware(), handleSetup)
 
 	// A Prometheus metrics endpoint.
 	// Requires auth (cookie or basic auth) when password mode is enabled,
 	// open when localAuthMode is noPassword (consistent with other endpoints).
 	r.GET("/metrics", metricsAuthMiddleware(), gin.WrapH(promhttp.Handler()))
+
+	r.POST("/api/rpc", handleAPIRPC)
+	r.GET("/api/screenshot", handleAPIScreenshot)
+	r.POST("/api/mcp", handleAPIMCP)
 
 	// Developer mode protected routes
 	developerModeRouter := r.Group("/developer/")
@@ -212,14 +230,15 @@ func setupRouter() *gin.Engine {
 	{
 		protected.GET(localSignalingPath, handleLocalWebRTCSignal)
 		protected.GET("/webrtc/stats", handleWebRTCStats)
-		protected.POST("/cloud/register", handleCloudRegister)
+		protected.GET(cameraSocketPath, handleCameraSocket)
+		protected.POST("/cloud/register", jsonBodyMiddleware(), handleCloudRegister)
 		protected.GET("/cloud/state", handleCloudState)
 		protected.GET("/device", handleDevice)
 		protected.POST("/auth/logout", handleLogout)
 
-		protected.POST("/auth/password-local", handleCreatePassword)
-		protected.PUT("/auth/password-local", handleUpdatePassword)
-		protected.DELETE("/auth/local-password", handleDeletePassword)
+		protected.POST("/auth/password-local", jsonBodyMiddleware(), handleCreatePassword)
+		protected.PUT("/auth/password-local", jsonBodyMiddleware(), handleUpdatePassword)
+		protected.DELETE("/auth/local-password", jsonBodyMiddleware(), handleDeletePassword)
 		protected.POST("/storage/upload", handleUploadHttp)
 
 		protected.POST("/device/send-wol/:mac-addr", handleSendWOLMagicPacket)
@@ -262,12 +281,7 @@ func handleLocalWebRTCSignal(c *gin.Context) {
 
 	scopedLogger.Info().Msg("new websocket connection established")
 
-	// browserGuardMiddleware has already rejected a handshake from a page of
-	// another origin (D15). The library's own check only compares Origin with
-	// Host, so it would refuse the web UI behind an HTTPS proxy that rewrites
-	// Host, which the browser's Sec-Fetch-Site vouches for.
 	wsOptions := &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
 		OnPingReceived: func(ctx context.Context, payload []byte) bool {
 			scopedLogger.Debug().Bytes("payload", payload).Msg("ping frame received")
 
@@ -295,9 +309,10 @@ func handleLocalWebRTCSignal(c *gin.Context) {
 		return
 	}
 
-	localAuthToken, _ := c.Cookie("authToken")
+	localAuthToken, _ := c.Cookie(localAuthCookieName(c.Request))
 	externalIP := externalIPFromHost(c.Request.Host, ownIPAddrs())
-	err = handleWebRTCSignalWsMessages(wsCon, false, source, connectionID, localAuthToken, externalIP, &scopedLogger)
+	throughTunnel := webGate.requestThroughTunnel(c.Request)
+	err = handleWebRTCSignalWsMessages(wsCon, false, source, connectionID, localAuthToken, c.Request.Host, externalIP, throughTunnel, &scopedLogger)
 	if err != nil {
 		scopedLogger.Warn().Err(err).Msg("websocket session ended with error")
 	}
@@ -332,13 +347,24 @@ func externalIPFromHost(host string, ownAddrs []netip.Addr) string {
 	return addr.String()
 }
 
+// Only the socket that negotiated the active session can update its peer.
+func signalingPeer(conn *websocket.Conn) *webrtc.PeerConnection {
+	session := activeSession()
+	if session == nil || session.signaling != conn {
+		return nil
+	}
+	return session.peerConnection
+}
+
 func handleWebRTCSignalWsMessages(
 	wsCon *websocket.Conn,
 	isCloudConnection bool,
 	source string,
 	connectionID string,
 	localAuthToken string,
+	localHost string,
 	localExternalIP string,
+	throughTunnel bool,
 	scopedLogger *zerolog.Logger,
 ) error {
 	runCtx, cancelRun := context.WithCancel(context.Background())
@@ -456,13 +482,19 @@ func handleWebRTCSignalWsMessages(
 			continue
 		}
 
-		if message.Type == "offer" {
-			l.Info().Msg("new session request received")
-			if !isCloudConnection && !localSignalingTokenValid(localAuthToken) {
-				l.Info().Msg("local login of this signaling connection is not valid, closing it")
+		if !isCloudConnection && (message.Type == "offer" || message.Type == "new-ice-candidate") {
+			switch localSignalingRejection(localAuthToken, localHost) {
+			case signalingStatusUnknownHost:
+				_ = wsCon.Close(signalingStatusUnknownHost, "unknown host")
+				return nil
+			case signalingStatusSessionExpired:
 				_ = wsCon.Close(signalingStatusSessionExpired, "session expired")
 				return nil
 			}
+		}
+
+		if message.Type == "offer" {
+			l.Info().Msg("new session request received")
 			var req WebRTCSessionRequest
 			err = json.Unmarshal(message.Data, &req)
 			if err != nil {
@@ -471,6 +503,7 @@ func handleWebRTCSignalWsMessages(
 			}
 			if !isCloudConnection {
 				req.IP = localExternalIP
+				req.ThroughTunnel = throughTunnel
 			}
 
 			if req.OidcGoogle != "" {
@@ -502,13 +535,14 @@ func handleWebRTCSignalWsMessages(
 
 			l.Info().Str("data", fmt.Sprintf("%v", candidate)).Msg("unmarshalled incoming ICE candidate")
 
-			if currentSession == nil {
-				l.Warn().Msg("no current session, skipping incoming ICE candidate")
+			peer := signalingPeer(wsCon)
+			if peer == nil {
+				l.Warn().Msg("no active session on this socket, skipping incoming ICE candidate")
 				continue
 			}
 
 			l.Info().Str("data", fmt.Sprintf("%v", candidate)).Msg("adding incoming ICE candidate to current session")
-			if err = currentSession.peerConnection.AddICECandidate(candidate); err != nil {
+			if err = peer.AddICECandidate(candidate); err != nil {
 				l.Warn().Str("error", err.Error()).Msg("failed to add incoming ICE candidate to our peer connection")
 			}
 		}
@@ -546,7 +580,7 @@ func handleLogin(c *gin.Context) {
 	}
 
 	// Set the cookie
-	setAuthCookie(c, token, authTokenMaxAge)
+	setLocalAuthCookie(c, token)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Login successful"})
 }
@@ -559,7 +593,7 @@ func handleLogout(c *gin.Context) {
 	}
 
 	// Clear the auth cookie
-	setAuthCookie(c, "", -1)
+	setLocalAuthCookie(c, "")
 	c.JSON(http.StatusOK, gin.H{"message": "Logout successful"})
 }
 
@@ -603,55 +637,53 @@ func passwordAccepted(c *gin.Context, password, wrongPassword string) bool {
 	return false
 }
 
-// setAuthCookie sets the session cookie, or clears it with maxAge -1.
-// SameSite=Strict keeps a browser from sending it with a request another site
-// starts (D15). It is not Secure over HTTPS: the device answers plain HTTP
-// too, and a browser would then refuse the HTTP login's cookie.
-func setAuthCookie(c *gin.Context, token string, maxAge int) {
-	c.SetSameSite(http.SameSiteStrictMode)
-	c.SetCookie("authToken", token, maxAge, "/", "", false, true)
+func localAuthCookieName(r *http.Request) string {
+	if r.TLS != nil {
+		return "__Secure-authToken"
+	}
+	return "authToken"
 }
 
-// browserGuardMiddleware rejects what a web page on another site could send
-// through the user's browser (D15, internal/webguard): a request that can
-// change state, or a WebSocket handshake, from another origin; and, while
-// the device has no password (or none yet), any request addressed to a name
-// public DNS resolves, which is how a DNS rebinding page reaches the device.
-// Rejections are logged at info level: a page can send them in a loop.
-func browserGuardMiddleware() gin.HandlerFunc {
+func setLocalAuthCookie(c *gin.Context, token string) {
+	maxAge := authTokenMaxAge
+	if token == "" {
+		maxAge = -1
+	}
+	c.SetSameSite(http.SameSiteStrictMode)
+	c.SetCookie(localAuthCookieName(c.Request), token, maxAge, "/", "", c.Request.TLS != nil, true)
+}
+
+func sameOriginMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		status, err := webguard.Check(c.Request, config.LocalAuthMode == "password", guardHostNames)
-		if status == 0 {
-			c.Next()
+		switch c.Request.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if !originMatchesHost(c.Request) {
+				sendErrorJsonThenAbort(c, http.StatusForbidden, "Requests from another origin are not accepted")
+				return
+			}
+		}
+		c.Next()
+	}
+}
+
+func originMatchesHost(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+}
+
+func jsonBodyMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		mediaType, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
+		if err != nil || mediaType != gin.MIMEJSON {
+			sendErrorJsonThenAbort(c, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 			return
 		}
-		message := "Cross-origin request rejected"
-		if errors.Is(err, webguard.ErrPublicHost) {
-			message = "Without a password this device only answers its IP address, its own host name or a local name " +
-				"(.local, .lan, .home.arpa, Tailscale), to guard against DNS rebinding. " +
-				"Set a password, or open it by one of those."
-		}
-		logger.Info().Err(err).Str("method", c.Request.Method).Str("path", c.Request.URL.Path).
-			Msg("rejected a browser request")
-		sendErrorJsonThenAbort(c, status, message)
+		c.Next()
 	}
-}
-
-// guardHostNames are the names the device answers to without a password
-// besides IP addresses and local names (D15): its own, and in TLS mode
-// custom those its certificate names, for which the owner vouches.
-func guardHostNames() []string {
-	return append(deviceHostNames(), customCertificateNames()...)
-}
-
-// deviceHostNames are the device's own names: its host name, its FQDN and
-// the host name's mDNS name (D15).
-func deviceHostNames() []string {
-	if networkManager == nil {
-		return nil
-	}
-	hostname := networkManager.Hostname()
-	return []string{hostname, networkManager.FQDN(), hostname + ".local"}
 }
 
 func sendErrorJsonThenAbort(c *gin.Context, status int, message string) {
@@ -767,11 +799,14 @@ func RunWebServer() {
 
 	logger.Info().Str("bindAddress", bindAddress).Bool("loopbackOnly", config.LocalLoopbackOnly).Msg("Starting web server")
 	server := &http.Server{
-		Addr:              bindAddress,
 		Handler:           r.Handler(),
 		ReadHeaderTimeout: webReadHeaderTimeout,
 	}
-	if err := server.ListenAndServe(); err != nil {
+	ln, err := listenWeb(bindAddress)
+	if err != nil {
+		panic(err)
+	}
+	if err := server.Serve(ln); err != nil {
 		panic(err)
 	}
 }
@@ -844,7 +879,7 @@ func handleCreatePassword(c *gin.Context) {
 	}
 
 	// Set the cookie
-	setAuthCookie(c, token, authTokenMaxAge)
+	setLocalAuthCookie(c, token)
 
 	c.JSON(http.StatusCreated, gin.H{"message": "Password set successfully"})
 }
@@ -898,7 +933,7 @@ func handleUpdatePassword(c *gin.Context) {
 	}
 
 	// Set the cookie
-	setAuthCookie(c, token, authTokenMaxAge)
+	setLocalAuthCookie(c, token)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Password updated successfully"})
 }
@@ -933,7 +968,7 @@ func handleDeletePassword(c *gin.Context) {
 		return
 	}
 
-	setAuthCookie(c, "", -1)
+	setLocalAuthCookie(c, "")
 
 	c.JSON(http.StatusOK, gin.H{"message": "Password disabled successfully"})
 }
@@ -961,6 +996,7 @@ func handleDeviceStatus(c *gin.Context) {
 
 func handleCloudState(c *gin.Context) {
 	response := CloudState{
+		Online:    cloudConnected(),
 		Connected: config.CloudToken != "",
 		URL:       config.CloudURL,
 		AppURL:    config.CloudAppURL,
@@ -1032,7 +1068,7 @@ func handleSetup(c *gin.Context) {
 		setLocalAuthToken(token)
 
 		// Set the cookie
-		setAuthCookie(c, token, authTokenMaxAge)
+		setLocalAuthCookie(c, token)
 	} else {
 		// For noPassword mode, ensure the password field is empty
 		config.HashedPassword = ""
@@ -1118,17 +1154,7 @@ func handleDiagnosticsDownload(c *gin.Context) {
 		}
 
 		// 4. Configuration (with secrets redacted)
-		redactedConfig := *config
-		redactedConfig.CloudToken = ""
-		redactedConfig.LocalAuthToken = ""
-		redactedConfig.HashedPassword = ""
-		redactedConfig.GoogleIdentity = ""
-		// A copy: MqttConfig is shared with the running config (D15).
-		if config.MqttConfig != nil {
-			mqttConfig := *config.MqttConfig
-			mqttConfig.Password = ""
-			redactedConfig.MqttConfig = &mqttConfig
-		}
+		redactedConfig := redactConfigForDiagnostics(config)
 		if configData, err := json.MarshalIndent(redactedConfig, "", "  "); err == nil {
 			if err := addBytesToZip(zw, "config.json", configData); err != nil {
 				logger.Warn().Err(err).Msg("failed to add config to zip")

@@ -1,14 +1,10 @@
-import {
-  captureHardwareState,
-  configureTestUSB,
-  restoreHardwareState,
-  type HardwareState,
-} from "../helpers/hardware-state";
 // Session, host helpers and constants shared by the remote-agent specs.
 // Every spec registers one page and WebRTC session per file through
 // registerSharedSession() and runs its tests against it in serial mode.
 import { execSync } from "child_process";
+
 import { test, expect, type Page } from "@playwright/test";
+
 import {
   SSH_OPTS,
   ensureNoPasswordViaAPI,
@@ -20,6 +16,12 @@ import {
   restartAppViaSSH,
   semverGte,
 } from "../helpers";
+import {
+  captureHardwareState,
+  configureTestUSB,
+  restoreHardwareState,
+  type HardwareState,
+} from "../helpers/hardware-state";
 import {
   createRemoteAgent,
   waitForKeyboardReady,
@@ -134,7 +136,7 @@ export function mountKey(mount: MountInfo): string {
 
 export function enableRemoteHostUSBWake(options: { includeRootHub?: boolean } = {}): void {
   // Keep parent/root hub wake disabled by default so the tests exercise the
-  // JetKVM wake-capable HID function instead of generic USB bus activity.
+  // remote wakeup of the JetKVM device instead of generic USB bus activity.
   const enableParentHub = options.includeRootHub
     ? 'p=$(dirname "$(readlink -f "$d")")/power/wakeup; [ -f "$p" ] && echo enabled | sudo tee "$p" > /dev/null; '
     : "";
@@ -390,6 +392,8 @@ export const USB_DEVICES_DEFAULT = {
   relative_mouse: true,
   mass_storage: true,
   audio: true,
+  camera: true,
+  microphone: true,
 };
 
 export const USB_DEVICES_KEYBOARD_ONLY = {
@@ -397,13 +401,6 @@ export const USB_DEVICES_KEYBOARD_ONLY = {
   absolute_mouse: false,
   relative_mouse: false,
   mass_storage: false,
-};
-
-export const USB_DEVICES_REL_MOUSE_ONLY = {
-  keyboard: true,
-  absolute_mouse: false,
-  relative_mouse: true,
-  mass_storage: true,
 };
 
 export const ID_DEFAULT = "1d6b:0104";

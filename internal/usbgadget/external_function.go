@@ -79,20 +79,15 @@ const (
 	msOSSignature  = "MSFT100"
 )
 
-// unreliableINEndpoint reports whether IN endpoint n of the RV1106 USB
-// controller loses data: after the host enumerates the device again,
-// endpoint 6 sends nothing and endpoint 8 sends stale data, until the
-// controller is bound again (#1634).
-func unreliableINEndpoint(n int) bool { return n == 6 || n == 8 }
-
 // externalNeedsSpareIN reports whether the external function's descriptors
 // need a spare IN endpoint before the function's own, which is the only IN
 // endpoint it uses. Without the spare, that endpoint has the number after
 // the IN endpoints of the functions before it; the spare takes that number
 // and moves the function's endpoint to the next one. The numbers after 6
 // and 8 are reliable.
-func (u *UsbGadget) externalNeedsSpareIN(f *ExternalFunction) bool {
-	return unreliableINEndpoint(u.inEndpointsBefore(f.Order) + 1)
+func (u *UsbGadget) externalNeedsSpareIN() bool {
+	_, spare, _ := u.assignEndpoints(u.layoutFunctions(u.effectiveDevices, true, u.layout), true)
+	return spare
 }
 
 // releaseExternalFunction detaches the gadget from the UDC and has the
@@ -133,12 +128,12 @@ func (u *UsbGadget) prepareExternalFunction() bool {
 		u.dropExternalFunction(f)
 		return false
 	}
-	spareIN := u.externalNeedsSpareIN(f)
-	if !u.externalFitsController(f, spareIN) {
+	if !u.externalFits {
 		u.dropExternalFunction(f)
-		u.log.Warn().Str("function", f.Key).Msg("no IN endpoint left for the external function (host link, FORK.md D17); leaving it out of the gadget")
+		u.log.Warn().Str("function", f.Key).Msg("no endpoint layout has room for the external function (host link, FORK.md D17); leaving it out of the gadget")
 		return false
 	}
+	spareIN := u.externalNeedsSpareIN()
 	if u.externalPrepared && (u.externalMustRelease || u.externalSpareIN != spareIN) {
 		if err := u.releaseExternalFunction(f); err != nil {
 			u.externalMustRelease = true

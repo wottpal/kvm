@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -34,14 +35,8 @@ func Open(ifname string, log *zerolog.Logger) (*Link, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, sysctl := range []struct{ path, value string }{
-		{"ipv6/conf/" + ifname + "/disable_ipv6", "1"},
-		{"ipv4/conf/" + ifname + "/rp_filter", "1"},
-		{"ipv4/conf/" + ifname + "/arp_ignore", "8"},
-	} {
-		if err := os.WriteFile("/proc/sys/net/"+sysctl.path, []byte(sysctl.value), 0o644); err != nil {
-			return nil, fmt.Errorf("isolate %s from the kernel: %w", ifname, err)
-		}
+	if err := Isolate(ifname); err != nil {
+		return nil, err
 	}
 	nl, err := netlink.LinkByName(ifname)
 	if err != nil {
@@ -131,3 +126,29 @@ func transmit(ctx context.Context, file *os.File, ch *channel.Endpoint, log *zer
 func isClosed(err error) bool { return errors.Is(err, os.ErrClosed) }
 
 func htons(v uint16) uint16 { return v<<8 | v>>8 }
+
+// netSysctls is where the kernel's network settings are.
+var netSysctls = "/proc/sys/net/"
+
+// Isolate keeps the kernel from taking a packet of the interface: no IPv6, no
+// answers to ARP, and strict reverse-path filtering, which drops every IPv4
+// packet of an interface without an address or a route. A VPN client may
+// loosen the filter on all interfaces while it runs (NetBird, upstream
+// #1949, sets 1 to 2), so the link's owner calls it again from time to time.
+// It writes only what changed.
+func Isolate(ifname string) error {
+	for _, sysctl := range []struct{ path, value string }{
+		{"ipv6/conf/" + ifname + "/disable_ipv6", "1"},
+		{"ipv4/conf/" + ifname + "/rp_filter", "1"},
+		{"ipv4/conf/" + ifname + "/arp_ignore", "8"},
+	} {
+		path := netSysctls + sysctl.path
+		if current, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(current)) == sysctl.value {
+			continue
+		}
+		if err := os.WriteFile(path, []byte(sysctl.value), 0o644); err != nil {
+			return fmt.Errorf("isolate %s from the kernel: %w", ifname, err)
+		}
+	}
+	return nil
+}

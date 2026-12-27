@@ -52,11 +52,15 @@ func (e *EmptyNativeInterface) VideoStop() error {
 	return nil
 }
 
-func (e *EmptyNativeInterface) VideoStart() error {
+func (e *EmptyNativeInterface) VideoRequestKeyframe() error {
 	return nil
 }
 
-func (e *EmptyNativeInterface) VideoRequestKeyframe() error {
+func (e *EmptyNativeInterface) VideoSetJPEGStream(stream JPEGStream) error {
+	return nil
+}
+
+func (e *EmptyNativeInterface) VideoStart() error {
 	return nil
 }
 
@@ -74,6 +78,10 @@ func (e *EmptyNativeInterface) VideoRefreshRegions(req refresh.Request) error {
 
 func (e *EmptyNativeInterface) VideoGrabFrame(maxWidth, maxHeight int, timeout time.Duration) (ScreenFrame, error) {
 	return ScreenFrame{}, errors.New("no video")
+}
+
+func (e *EmptyNativeInterface) VideoSnapshot(opts SnapshotOptions) (*Snapshot, error) {
+	return nil, errors.New("video is not available")
 }
 
 func (e *EmptyNativeInterface) GetLVGLVersion() (string, error) {

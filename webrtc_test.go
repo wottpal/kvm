@@ -2,7 +2,9 @@ package kvm
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jetkvm/kvm/internal/native"
@@ -25,6 +27,11 @@ func (n *recordingNative) VideoStart() error {
 	return nil
 }
 
+func (n *recordingNative) VideoStop() error {
+	n.calls = append(n.calls, "stop")
+	return nil
+}
+
 func TestStartNativeVideoForSessionSetsCodecBeforeStart(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -39,7 +46,7 @@ func TestStartNativeVideoForSessionSetsCodecBeforeStart(t *testing.T) {
 		{
 			name:  "h265",
 			codec: webrtc.MimeTypeH265,
-			want:  []string{"set-codec:1", "start"},
+			want:  []string{"stop", "set-codec:1", "start"},
 		},
 	}
 
@@ -48,8 +55,10 @@ func TestStartNativeVideoForSessionSetsCodecBeforeStart(t *testing.T) {
 			originalNative := nativeInstance
 			recorder := &recordingNative{}
 			nativeInstance = recorder
+			originalCodec := nativeVideoCodec.Swap(videoCodecH264)
 			t.Cleanup(func() {
 				nativeInstance = originalNative
+				nativeVideoCodec.Store(originalCodec)
 			})
 
 			startNativeVideoForSession(&Session{codecMimeType: tt.codec})
@@ -61,7 +70,7 @@ func TestStartNativeVideoForSessionSetsCodecBeforeStart(t *testing.T) {
 	}
 }
 
-func TestLastSessionDisconnectedPreservesReplacementAudio(t *testing.T) {
+func TestLastSessionDisconnectedPreservesReplacementAudioAndVideo(t *testing.T) {
 	// Do not run in parallel: this exercises the package's global session state.
 	track, err := webrtc.NewTrackLocalStaticRTP(
 		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMU, ClockRate: 8000}, "audio", "replacement")
@@ -70,7 +79,8 @@ func TestLastSessionDisconnectedPreservesReplacementAudio(t *testing.T) {
 	}
 
 	originalNative, originalConfig := nativeInstance, config
-	nativeInstance = &recordingNative{} // EmptyNativeInterface disables sleep-mode support.
+	recorder := &recordingNative{} // EmptyNativeInterface disables sleep-mode support.
+	nativeInstance = recorder
 	config = &Config{VideoSleepAfterSec: -1}
 	hostDisplayAdvertiseLock.Lock()
 	originalAdvertised := hostDisplayAdvertised
@@ -123,6 +133,9 @@ func TestLastSessionDisconnectedPreservesReplacementAudio(t *testing.T) {
 
 	onLastSessionDisconnected()
 
+	if slices.Contains(recorder.calls, "stop") {
+		t.Error("stale last-session teardown stopped the video of the replacement")
+	}
 	audioMu.Lock()
 	if canceled {
 		t.Error("stale last-session teardown canceled replacement audio capture")
@@ -165,6 +178,72 @@ func TestNegotiateAudioCodecPrefersOpus(t *testing.T) {
 			}
 			if tt.want == webrtc.MimeTypeOpus && (got.ClockRate != 48000 || got.Channels != 2) {
 				t.Fatalf("opus = %d Hz, %d channels; want 48000 Hz stereo", got.ClockRate, got.Channels)
+			}
+		})
+	}
+}
+
+// One media line carries the speaker and the browser's microphone (upstream
+// #1853), and the browser sends the answer's first codec: with Opus in the
+// offer that is Opus both ways (D14), which the microphone decodes, and an
+// offer without it keeps upstream's codecs.
+func TestAnswerCarriesOpusForSpeakerAndMicrophone(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		opus bool
+		want string
+	}{
+		{"with opus", true, "opus/48000/2"},
+		{"without opus", false, "G722/8000"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			media := &webrtc.MediaEngine{}
+			codecs := slices.Clone(decodableAudioCodecs)
+			codecs[0].SDPFmtpLine = "minptime=10;useinbandfec=1" // Chrome's
+			if !tt.opus {
+				codecs = codecs[1:]
+			}
+			for _, codec := range codecs {
+				if err := media.RegisterCodec(codec, webrtc.RTPCodecTypeAudio); err != nil {
+					t.Fatal(err)
+				}
+			}
+			browser, err := webrtc.NewAPI(webrtc.WithMediaEngine(media)).NewPeerConnection(webrtc.Configuration{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer browser.Close()
+			device, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer device.Close()
+
+			if _, err := browser.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio); err != nil {
+				t.Fatal(err)
+			}
+			offer, err := browser.CreateOffer(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := &Session{peerConnection: device}
+			if err := session.attachAudioTrack(offer.SDP); err != nil {
+				t.Fatal(err)
+			}
+			if err := device.SetRemoteDescription(offer); err != nil {
+				t.Fatal(err)
+			}
+			preferDecodableAudioCodecs(device)
+			answer, err := device.CreateAnswer(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, first, ok := strings.Cut(answer.SDP, "a=rtpmap:")
+			if !ok || !strings.Contains(strings.SplitN(first, "\r\n", 2)[0], tt.want) {
+				t.Fatalf("the answer's first codec isn't %s:\n%s", tt.want, answer.SDP)
+			}
+			if !strings.Contains(answer.SDP, "a=sendrecv") {
+				t.Fatalf("the answer doesn't take the microphone:\n%s", answer.SDP)
 			}
 		})
 	}

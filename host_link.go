@@ -176,6 +176,13 @@ func checkHostLink() {
 			hostLinkLogger.Info().Msg("the host link stopped carrying frames: restarting it")
 		default:
 			if err == nil && iface.Index == index {
+				if err := hostlink.Isolate(iface.Name); err == nil {
+					return
+				}
+				// Never up without its isolation.
+				hostLinkLogger.Warn().Msg("can't keep the USB network interface isolated: restarting the host link")
+				stopHostLink()
+				_ = startHostLink()
 				return
 			}
 			hostLinkLogger.Info().Msg("the USB network interface changed: restarting the host link")

@@ -19,6 +19,7 @@ const (
 	localAuthMaxIdleMinutes                            = 24 * 60
 	localAuthExpirySweepInterval                       = 10 * time.Second
 	signalingStatusSessionExpired websocket.StatusCode = 4003
+	signalingStatusUnknownHost    websocket.StatusCode = 4421
 	sessionExpiredCode                                 = "session_expired"
 )
 
@@ -114,7 +115,7 @@ func runLocalAuthExpirySweeper() {
 }
 
 func checkLocalAuthCookie(c *gin.Context) localAuthCookieState {
-	token, err := c.Cookie("authToken")
+	token, err := c.Cookie(localAuthCookieName(c.Request))
 	if err != nil || token == "" {
 		return localAuthCookieInvalid
 	}
@@ -138,13 +139,21 @@ func checkLocalAuthCookie(c *gin.Context) localAuthCookieState {
 	return localAuthCookieValid
 }
 
-func localSignalingTokenValid(token string) bool {
+func localSignalingRejection(token, host string) websocket.StatusCode {
 	localAuthMu.Lock()
-	defer localAuthMu.Unlock()
-	if config.LocalAuthMode != "password" {
-		return true
+	if config.LocalAuthMode == "password" {
+		defer localAuthMu.Unlock()
+		if !tokensEqual(token, config.LocalAuthToken) || localAuthIdleLocked() {
+			return signalingStatusSessionExpired
+		}
+		return 0
 	}
-	return token != "" && tokensEqual(token, config.LocalAuthToken) && !localAuthIdleLocked()
+	localAuthMu.Unlock()
+	// The lease or approved names may have changed since the upgrade.
+	if !hostAllowed(host, ownHostNames()) {
+		return signalingStatusUnknownHost
+	}
+	return 0
 }
 
 // tokensEqual compares a client's token with a stored one in constant time
@@ -164,7 +173,7 @@ func rpcCountsAsLocalAuthActivity(method string) bool {
 			return false
 		}
 	}
-	return method != "ping"
+	return method != "ping" && method != "setVideoSchedule"
 }
 
 func hidMessageCountsAsLocalAuthActivity(t hidrpc.MessageType) bool {
@@ -175,6 +184,7 @@ func hidMessageCountsAsLocalAuthActivity(t hidrpc.MessageType) bool {
 		hidrpc.TypeMouseReport,
 		hidrpc.TypeWheelReport,
 		hidrpc.TypeKeyboardMacroReport,
+		hidrpc.TypeTypeText,
 		hidrpc.TypeCancelKeyboardMacroReport:
 		return true
 	}

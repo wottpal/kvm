@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -209,30 +210,45 @@ func (s *SelfSigner) mintedHostsLocked() int {
 	return n
 }
 
-// GetCertificate returns the certificate for the given hostname
-// returns nil if the certificate is not found
-func (s *SelfSigner) GetCertificate(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
+// hostnameFor returns the name the client asks a certificate for. A name the
+// client sent counts against the cap (capped); the address the connection
+// reached is one of the device's own (D15).
+func (s *SelfSigner) hostnameFor(info *tls.ClientHelloInfo) (name string, capped bool) {
 	var hostname string
-	// A name the client sent counts against the cap; the address the
-	// connection reached is one of the device's own (D15).
-	capped := true
+	capped = true
 	if info.ServerName != "" && info.ServerName != selfSignerCAMagicName {
 		hostname = info.ServerName
 	} else {
-		hostname = strings.Split(info.Conn.LocalAddr().String(), ":")[0]
-		capped = false
+		address := info.Conn.LocalAddr().String()
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			host = address
+		}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			return ip.WithZone("").String(), false
+		}
+		hostname, capped = host, false
 	}
 
-	s.log.Info().Str("hostname", hostname).Strs("supported_protos", info.SupportedProtos).Msg("TLS handshake")
-
-	// convert hostname to punycode
 	h, err := idna.Lookup.ToASCII(hostname)
 	if err != nil {
 		s.log.Warn().Str("hostname", hostname).Err(err).Str("remote_addr", info.Conn.RemoteAddr().String()).Msg("Hostname is not valid")
-		hostname = s.DefaultDomain
-	} else {
-		hostname = h
+		return s.DefaultDomain, false
 	}
+	return h, capped
+}
+
+func (s *SelfSigner) HasCertificate(info *tls.ClientHelloInfo) bool {
+	hostname, _ := s.hostnameFor(info)
+	return s.store.GetCertificate(hostname) != nil
+}
+
+// GetCertificate returns the certificate for the given hostname
+// returns nil if the certificate is not found
+func (s *SelfSigner) GetCertificate(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	hostname, capped := s.hostnameFor(info)
+
+	s.log.Info().Str("hostname", hostname).Strs("supported_protos", info.SupportedProtos).Msg("TLS handshake")
 
 	cert := s.createSelfSignedCert(hostname, capped)
 	return cert, nil

@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
-import { MAX_STEPS_PER_MACRO, MAX_TOTAL_MACROS, MAX_KEYS_PER_STEP } from "@/constants/macros";
+import { MAX_STEPS_PER_MACRO, MAX_TOTAL_MACROS } from "@/constants/macros";
+import type { TerminalTheme } from "@components/terminalThemes";
 
 // Define the JsonRpc types for better type checking
 interface JsonRpcResponse {
@@ -20,26 +21,7 @@ export type PostRebootAction = {
   redirectTo: string;
 } | null;
 
-// Utility function to append stats to a Map
-const appendStatToMap = <T extends { timestamp: number }>(
-  stat: T,
-  prevMap: Map<number, T>,
-  maxEntries = 130,
-): Map<number, T> => {
-  if (prevMap.size > maxEntries) {
-    const firstKey = prevMap.keys().next().value;
-    if (firstKey !== undefined) {
-      prevMap.delete(firstKey);
-    }
-  }
-
-  const date = Math.floor(stat.timestamp / 1000);
-  const newStat = { ...prevMap.get(date), ...stat };
-  return new Map(prevMap).set(date, newStat);
-};
-
 // Constants and types
-export type AvailableSidebarViews = "connection-stats" | "troubleshooting";
 export type AvailableTerminalTypes = "kvm" | "serial" | "cdcacm" | "guest" | "none";
 
 export interface User {
@@ -54,8 +36,8 @@ export interface UserState {
 }
 
 export interface UIState {
-  sidebarView: AvailableSidebarViews | null;
-  setSidebarView: (view: AvailableSidebarViews | null) => void;
+  connectionStatsOpen: boolean;
+  setConnectionStatsOpen: (open: boolean) => void;
 
   disableVideoFocusTrap: boolean;
   setDisableVideoFocusTrap: (enabled: boolean) => void;
@@ -63,13 +45,14 @@ export interface UIState {
   isWakeOnLanModalVisible: boolean;
   setWakeOnLanModalVisibility: (enabled: boolean) => void;
 
-  toggleSidebarView: (view: AvailableSidebarViews) => void;
-
   isAttachedVirtualKeyboardVisible: boolean;
   setAttachedVirtualKeyboardVisibility: (enabled: boolean) => void;
 
   terminalType: AvailableTerminalTypes;
   setTerminalType: (type: UIState["terminalType"]) => void;
+
+  activeExtension: string;
+  setActiveExtension: (id: string) => void;
 
   rebootState: { isRebooting: boolean; postRebootAction: PostRebootAction } | null;
   setRebootState: (
@@ -86,32 +69,23 @@ export interface UIState {
 
   usbSerialConsoleEnabled: boolean;
   setUsbSerialConsoleEnabled: (enabled: boolean) => void;
-
-  isEmbedMode: boolean;
-  setEmbedMode: (enabled: boolean) => void;
 }
 
 export const useUiStore = create<UIState>(set => ({
   terminalType: "none",
   setTerminalType: (type: UIState["terminalType"]) => set({ terminalType: type }),
 
-  sidebarView: null,
-  setSidebarView: (view: AvailableSidebarViews | null) => set({ sidebarView: view }),
+  activeExtension: "",
+  setActiveExtension: (id: string) => set({ activeExtension: id }),
+
+  connectionStatsOpen: false,
+  setConnectionStatsOpen: (open: boolean) => set({ connectionStatsOpen: open }),
 
   disableVideoFocusTrap: false,
   setDisableVideoFocusTrap: (enabled: boolean) => set({ disableVideoFocusTrap: enabled }),
 
   isWakeOnLanModalVisible: false,
   setWakeOnLanModalVisibility: (enabled: boolean) => set({ isWakeOnLanModalVisible: enabled }),
-
-  toggleSidebarView: view =>
-    set(state => {
-      if (state.sidebarView === view) {
-        return { sidebarView: null };
-      } else {
-        return { sidebarView: view };
-      }
-    }),
 
   isAttachedVirtualKeyboardVisible: true,
   setAttachedVirtualKeyboardVisibility: (enabled: boolean) =>
@@ -128,9 +102,6 @@ export const useUiStore = create<UIState>(set => ({
 
   usbSerialConsoleEnabled: false,
   setUsbSerialConsoleEnabled: (enabled: boolean) => set({ usbSerialConsoleEnabled: enabled }),
-
-  isEmbedMode: false,
-  setEmbedMode: (enabled: boolean) => set({ isEmbedMode: enabled }),
 }));
 
 export interface RTCState {
@@ -139,9 +110,6 @@ export interface RTCState {
 
   setRpcDataChannel: (channel: RTCDataChannel | null) => void;
   rpcDataChannel: RTCDataChannel | null;
-
-  hidRpcDisabled: boolean;
-  setHidRpcDisabled: (disabled: boolean) => void;
 
   rpcHidProtocolVersion: number | null;
   setRpcHidProtocolVersion: (version: number | null) => void;
@@ -168,32 +136,6 @@ export interface RTCState {
   mediaStreamTrackVersion: number;
   bumpMediaStreamTrackVersion: () => void;
 
-  videoStreamStats: RTCInboundRtpStreamStats | null;
-  appendVideoStreamStats: (stats: RTCInboundRtpStreamStats) => void;
-  videoStreamStatsHistory: Map<number, RTCInboundRtpStreamStats>;
-
-  isTurnServerInUse: boolean;
-  setTurnServerInUse: (inUse: boolean) => void;
-
-  inboundRtpStats: Map<number, RTCInboundRtpStreamStats>;
-  appendInboundRtpStats: (stats: RTCInboundRtpStreamStats) => void;
-  clearInboundRtpStats: () => void;
-
-  candidatePairStats: Map<number, RTCIceCandidatePairStats>;
-  appendCandidatePairStats: (stats: RTCIceCandidatePairStats) => void;
-  clearCandidatePairStats: () => void;
-
-  // Remote ICE candidates stat type doesn't exist as of today
-  localCandidateStats: Map<number, RTCIceCandidateStats>;
-  appendLocalCandidateStats: (stats: RTCIceCandidateStats) => void;
-
-  remoteCandidateStats: Map<number, RTCIceCandidateStats>;
-  appendRemoteCandidateStats: (stats: RTCIceCandidateStats) => void;
-
-  // Disk data channel stats type doesn't exist as of today
-  diskDataChannelStats: Map<number, RTCDataChannelStats>;
-  appendDiskDataChannelStats: (stats: RTCDataChannelStats) => void;
-
   terminalChannel: RTCDataChannel | null;
   setTerminalChannel: (channel: RTCDataChannel | null) => void;
 }
@@ -204,9 +146,6 @@ export const useRTCStore = create<RTCState>(set => ({
 
   rpcDataChannel: null,
   setRpcDataChannel: channel => set({ rpcDataChannel: channel }),
-
-  hidRpcDisabled: false,
-  setHidRpcDisabled: disabled => set({ hidRpcDisabled: disabled }),
 
   rpcHidProtocolVersion: null,
   setRpcHidProtocolVersion: version => set({ rpcHidProtocolVersion: version }),
@@ -233,51 +172,6 @@ export const useRTCStore = create<RTCState>(set => ({
   bumpMediaStreamTrackVersion: () =>
     set(s => ({ mediaStreamTrackVersion: s.mediaStreamTrackVersion + 1 })),
 
-  videoStreamStats: null,
-  appendVideoStreamStats: stats => set({ videoStreamStats: stats }),
-  videoStreamStatsHistory: new Map(),
-
-  isTurnServerInUse: false,
-  setTurnServerInUse: inUse => set({ isTurnServerInUse: inUse }),
-
-  inboundRtpStats: new Map(),
-  appendInboundRtpStats: stats => {
-    set(prevState => ({
-      inboundRtpStats: appendStatToMap(stats, prevState.inboundRtpStats),
-    }));
-  },
-  clearInboundRtpStats: () => set({ inboundRtpStats: new Map() }),
-
-  candidatePairStats: new Map(),
-  appendCandidatePairStats: stats => {
-    set(prevState => ({
-      candidatePairStats: appendStatToMap(stats, prevState.candidatePairStats),
-    }));
-  },
-  clearCandidatePairStats: () => set({ candidatePairStats: new Map() }),
-
-  localCandidateStats: new Map(),
-  appendLocalCandidateStats: stats => {
-    set(prevState => ({
-      localCandidateStats: appendStatToMap(stats, prevState.localCandidateStats),
-    }));
-  },
-
-  remoteCandidateStats: new Map(),
-  appendRemoteCandidateStats: stats => {
-    set(prevState => ({
-      remoteCandidateStats: appendStatToMap(stats, prevState.remoteCandidateStats),
-    }));
-  },
-
-  diskDataChannelStats: new Map(),
-  appendDiskDataChannelStats: stats => {
-    set(prevState => ({
-      diskDataChannelStats: appendStatToMap(stats, prevState.diskDataChannelStats),
-    }));
-  },
-
-  // Add these new properties to the store implementation
   terminalChannel: null,
   setTerminalChannel: channel => set({ terminalChannel: channel }),
 }));
@@ -288,7 +182,18 @@ export interface MouseMove {
   buttons: number;
 }
 
+export type MouseMode = "absolute" | "relative";
+
+export type PointerType = "mouse" | "pen" | "touch";
+
+export type PointerArea = "video" | "picture";
+
 export interface MouseState {
+  mice: Record<MouseMode, boolean>;
+  setMice: (mice: Record<MouseMode, boolean>) => void;
+  /** Null on firmware without pointer types. */
+  pointerType: PointerType | null;
+  setPointerType: (type: PointerType | null) => void;
   mouseX: number;
   mouseY: number;
   mouseMove?: MouseMove;
@@ -297,6 +202,10 @@ export interface MouseState {
 }
 
 export const useMouseStore = create<MouseState>(set => ({
+  mice: { absolute: true, relative: true },
+  setMice: mice => set({ mice }),
+  pointerType: null,
+  setPointerType: pointerType => set({ pointerType }),
   mouseX: 0,
   mouseY: 0,
   setMouseMove: move => set({ mouseMove: move }),
@@ -326,6 +235,8 @@ export interface GuestClipboardState {
   os: "windows" | "macos" | "linux" | "unknown";
 }
 
+export type TargetSystem = "windows" | "linux" | "macos";
+
 // Live OS Services state as the KVM reports it in every video state.
 export interface OsServicesStatus {
   // The KVM has the OS Services USB interface (the switch in the settings).
@@ -333,6 +244,8 @@ export interface OsServicesStatus {
   sender?: { version: string; displays: string[] };
   connected: boolean;
   video: boolean;
+  // The shown stream follows setVideoSchedule.
+  videoSchedule?: boolean;
   // The sender registered its video service; without it the video setting
   // has nothing to act on.
   videoRegistered: boolean;
@@ -347,6 +260,7 @@ export interface OsServicesStatus {
   // This KVM's key, as the sender's approval dialog shows it; empty until
   // the first sender connects.
   fingerprint: string;
+  os?: TargetSystem;
 }
 
 const noOsServices: OsServicesStatus = {
@@ -386,6 +300,7 @@ export interface OsServicesSettings {
   resolution: string;
   display_mode: "mirror" | "extend";
   clipboard_enabled: boolean;
+  accessibility_enabled: boolean;
 }
 
 export interface OsServicesSettingsEvent {
@@ -517,8 +432,8 @@ export interface SettingsState {
   isCursorHidden: boolean;
   setCursorVisibility: (enabled: boolean) => void;
 
-  mouseMode: string;
-  setMouseMode: (mode: string) => void;
+  mouseMode: MouseMode;
+  setMouseMode: (mode: MouseMode) => void;
 
   debugMode: boolean;
   setDebugMode: (enabled: boolean) => void;
@@ -533,8 +448,8 @@ export interface SettingsState {
   backlightSettings: BacklightSettings;
   setBacklightSettings: (settings: BacklightSettings) => void;
 
-  keyboardLayout: string;
-  setKeyboardLayout: (layout: string) => void;
+  pointerArea: PointerArea;
+  setPointerArea: (area: PointerArea) => void;
 
   scrollThrottling: number;
   setScrollThrottling: (value: number) => void;
@@ -544,6 +459,12 @@ export interface SettingsState {
 
   showPressedKeys: boolean;
   setShowPressedKeys: (show: boolean) => void;
+
+  typeByCharacter: boolean;
+  setTypeByCharacter: (enabled: boolean) => void;
+
+  inputLockExplained: boolean;
+  setInputLockExplained: (explained: boolean) => void;
 
   // Video enhancement settings
   videoSaturation: number;
@@ -558,12 +479,34 @@ export interface SettingsState {
   videoScaling: VideoScaling;
   setVideoScaling: (scaling: VideoScaling) => void;
 
-  hideHeaderBar: boolean;
-  setHideHeaderBar: (hide: boolean) => void;
-
   hideStatusBar: boolean;
   setHideStatusBar: (hide: boolean) => void;
+
+  terminalTheme: TerminalTheme;
+  setTerminalTheme: (theme: TerminalTheme) => void;
+
+  keyboardTheme: string;
+  setKeyboardTheme: (theme: string) => void;
+
+  keyboardSound: boolean;
+  setKeyboardSound: (enabled: boolean) => void;
 }
+
+interface KeyWearState {
+  presses: Record<string, number>;
+  press: (code: string) => void;
+}
+
+export const useKeyWearStore = create(
+  persist<KeyWearState>(
+    set => ({
+      presses: {},
+      press: code =>
+        set(state => ({ presses: { ...state.presses, [code]: (state.presses[code] ?? 0) + 1 } })),
+    }),
+    { name: "keyWear", storage: createJSONStorage(() => localStorage) },
+  ),
+);
 
 export const useSettingsStore = create(
   persist<SettingsState>(
@@ -572,7 +515,7 @@ export const useSettingsStore = create(
       setCursorVisibility: (enabled: boolean) => set({ isCursorHidden: enabled }),
 
       mouseMode: "absolute",
-      setMouseMode: (mode: string) => set({ mouseMode: mode }),
+      setMouseMode: (mode: MouseMode) => set({ mouseMode: mode }),
 
       debugMode: import.meta.env.DEV,
       setDebugMode: (enabled: boolean) => set({ debugMode: enabled }),
@@ -591,8 +534,8 @@ export const useSettingsStore = create(
       },
       setBacklightSettings: (settings: BacklightSettings) => set({ backlightSettings: settings }),
 
-      keyboardLayout: "en-US",
-      setKeyboardLayout: (layout: string) => set({ keyboardLayout: layout }),
+      pointerArea: "video",
+      setPointerArea: (area: PointerArea) => set({ pointerArea: area }),
 
       scrollThrottling: 0,
       setScrollThrottling: (value: number) => set({ scrollThrottling: value }),
@@ -602,6 +545,12 @@ export const useSettingsStore = create(
 
       showPressedKeys: true,
       setShowPressedKeys: (show: boolean) => set({ showPressedKeys: show }),
+
+      typeByCharacter: false,
+      setTypeByCharacter: (enabled: boolean) => set({ typeByCharacter: enabled }),
+
+      inputLockExplained: false,
+      setInputLockExplained: (explained: boolean) => set({ inputLockExplained: explained }),
 
       // Video enhancement settings with default values (1.0 = normal)
       videoSaturation: 1.0,
@@ -616,11 +565,17 @@ export const useSettingsStore = create(
       videoScaling: "fit",
       setVideoScaling: (scaling: VideoScaling) => set({ videoScaling: scaling }),
 
-      hideHeaderBar: false,
-      setHideHeaderBar: (hide: boolean) => set({ hideHeaderBar: hide }),
-
       hideStatusBar: false,
       setHideStatusBar: (hide: boolean) => set({ hideStatusBar: hide }),
+
+      terminalTheme: "JetKVM",
+      setTerminalTheme: terminalTheme => set({ terminalTheme }),
+
+      keyboardTheme: "default",
+      setKeyboardTheme: (theme: string) => set({ keyboardTheme: theme }),
+
+      keyboardSound: true,
+      setKeyboardSound: (enabled: boolean) => set({ keyboardSound: enabled }),
     }),
     {
       name: "settings",
@@ -628,6 +583,13 @@ export const useSettingsStore = create(
     },
   ),
 );
+
+export function useMouseMode(): MouseMode {
+  const chosen = useSettingsStore(state => state.mouseMode);
+  const mice = useMouseStore(state => state.mice);
+  const other = chosen === "absolute" ? "relative" : "absolute";
+  return !mice[chosen] && mice[other] ? other : chosen;
+}
 
 export interface RemoteVirtualMediaState {
   source: "HTTP" | "Storage" | "Builtin" | null;
@@ -638,41 +600,15 @@ export interface RemoteVirtualMediaState {
   size: number | null;
 }
 
-export interface MountMediaState {
+interface MountMediaState {
   remoteVirtualMediaState: RemoteVirtualMediaState | null;
   setRemoteVirtualMediaState: (state: MountMediaState["remoteVirtualMediaState"]) => void;
-
-  modalView: "mode" | "url" | "device" | "upload" | "download" | "error" | null;
-  setModalView: (view: MountMediaState["modalView"]) => void;
-
-  isMountMediaDialogOpen: boolean;
-  setIsMountMediaDialogOpen: (isOpen: MountMediaState["isMountMediaDialogOpen"]) => void;
-
-  uploadedFiles: { name: string; size: string; uploadedAt: string }[];
-  addUploadedFile: (file: { name: string; size: string; uploadedAt: string }) => void;
-
-  errorMessage: string | null;
-  setErrorMessage: (message: string | null) => void;
 }
 
 export const useMountMediaStore = create<MountMediaState>(set => ({
   remoteVirtualMediaState: null,
   setRemoteVirtualMediaState: (state: MountMediaState["remoteVirtualMediaState"]) =>
     set({ remoteVirtualMediaState: state }),
-
-  modalView: "mode",
-  setModalView: (view: MountMediaState["modalView"]) => set({ modalView: view }),
-
-  isMountMediaDialogOpen: false,
-  setIsMountMediaDialogOpen: (isOpen: MountMediaState["isMountMediaDialogOpen"]) =>
-    set({ isMountMediaDialogOpen: isOpen }),
-
-  uploadedFiles: [],
-  addUploadedFile: (file: { name: string; size: string; uploadedAt: string }) =>
-    set(state => ({ uploadedFiles: [...state.uploadedFiles, file] })),
-
-  errorMessage: null,
-  setErrorMessage: (message: string | null) => set({ errorMessage: message }),
 }));
 
 // downloadToStorage on a device with removable storage: one file streamed
@@ -708,7 +644,6 @@ export interface KeyboardLedState {
 }
 
 export const hidKeyBufferSize = 6;
-export const hidErrorRollOver = 0x01;
 
 export interface KeysDownState {
   modifier: number;
@@ -764,14 +699,6 @@ export const useUserStore = create<UserState>(set => ({
   setUser: user => set({ user }),
 }));
 
-export type UpdateModalViews =
-  | "loading"
-  | "updating"
-  | "upToDate"
-  | "updateAvailable"
-  | "updateCompleted"
-  | "error";
-
 export interface OtaState {
   updating: boolean;
   error: string | null;
@@ -803,31 +730,17 @@ export interface OtaState {
   systemUpdatedAt: string | null;
 }
 
-export interface UpdateState {
-  isUpdatePending: boolean;
-  setIsUpdatePending: (isPending: boolean) => void;
-
-  updateDialogHasBeenMinimized: boolean;
-  setUpdateDialogHasBeenMinimized: (hasBeenMinimized: boolean) => void;
-
+interface UpdateState {
   otaState: OtaState;
   setOtaState: (state: OtaState) => void;
-
-  modalView: UpdateModalViews;
-  setModalView: (view: UpdateModalViews) => void;
-
-  updateErrorMessage: string | null;
-  setUpdateErrorMessage: (errorMessage: string) => void;
-
-  shouldReload: boolean;
-  setShouldReload: (reloadRequired: boolean) => void;
+  updateAvailable: boolean;
+  setUpdateAvailable: (available: boolean) => void;
 }
 
 export const useUpdateStore = create<UpdateState>(set => ({
-  isUpdatePending: false,
-  setIsUpdatePending: (isPending: boolean) => set({ isUpdatePending: isPending }),
-
   setOtaState: state => set({ otaState: state }),
+  updateAvailable: false,
+  setUpdateAvailable: available => set({ updateAvailable: available }),
   otaState: {
     updating: false,
     error: null,
@@ -847,19 +760,6 @@ export const useUpdateStore = create<UpdateState>(set => ({
     systemUpdateProgress: 0,
     systemUpdatedAt: null,
   },
-
-  updateDialogHasBeenMinimized: false,
-  setUpdateDialogHasBeenMinimized: (hasBeenMinimized: boolean) =>
-    set({ updateDialogHasBeenMinimized: hasBeenMinimized }),
-
-  modalView: "loading",
-  setModalView: (view: UpdateModalViews) => set({ modalView: view }),
-
-  updateErrorMessage: null,
-  setUpdateErrorMessage: (errorMessage: string) => set({ updateErrorMessage: errorMessage }),
-
-  shouldReload: false,
-  setShouldReload: (reloadRequired: boolean) => set({ shouldReload: reloadRequired }),
 }));
 
 export type UsbConfigModalViews = "updateUsbConfig" | "updateUsbConfigSuccess";
@@ -963,12 +863,14 @@ export const useTerminalStore = create<TerminalState>(set => ({
   setTerminator: (version: string) => set({ terminator: version }),
 }));
 
+export type RFC3339Time = string;
+
 export interface DhcpLease {
   ip?: string;
   netmask?: string;
   broadcast?: string;
-  ttl?: string;
-  mtu?: string;
+  ttl?: number;
+  mtu?: number;
   hostname?: string;
   domain?: string;
   bootp_next_server?: string;
@@ -976,7 +878,6 @@ export interface DhcpLease {
   bootp_file?: string;
   timezone?: string;
   routers?: string[];
-  dns?: string[];
   dns_servers?: string[];
   ntp_servers?: string[];
   lpr_servers?: string[];
@@ -986,13 +887,13 @@ export interface DhcpLease {
   _cookie_servers?: string[];
   _wins_servers?: string[];
   _swap_server?: string;
-  boot_size?: string;
+  bootsize?: number;
   root_path?: string;
   lease?: number; // Go time.Duration, in nanoseconds
-  lease_expiry?: Date;
+  lease_expiry?: RFC3339Time;
   dhcp_type?: string;
   server_id?: string;
-  message?: string;
+  reason?: string;
   tftp?: string;
   bootfile?: string;
   dhcp_client?: string;
@@ -1001,9 +902,9 @@ export interface DhcpLease {
 export interface IPv6Address {
   address: string;
   prefix: string;
-  valid_lifetime: string;
-  preferred_lifetime: string;
-  scope: string;
+  valid_lifetime: RFC3339Time | null;
+  preferred_lifetime: RFC3339Time | null;
+  scope: number;
   flags: number;
   flag_secondary?: boolean;
   flag_permanent?: boolean;
@@ -1029,21 +930,62 @@ export interface TailscalePeer {
 }
 
 export interface TailscaleStatus {
+  hasStoredState?: boolean;
   installed: boolean;
+  builtin?: boolean;
+  enabled?: boolean;
   running: boolean;
   backendState?: string;
   authURL?: string;
   controlURL?: string;
+  tailnet?: string;
   self?: TailscalePeer;
   health?: string[];
+  certDomains?: string[];
+  exitNode?: { enabled: boolean; approved: boolean; error?: string };
+  error?: string;
+}
+
+export interface NetbirdStatus {
+  hasStoredState?: boolean;
+  enabled: boolean;
+  state: "stopped" | "connecting" | "needs-login" | "connected";
+  managementURL: string;
+  loginURL?: string;
+  loginCode?: string;
+  loginEndsAt?: string;
+  dnsName?: string;
+  ipv4?: string;
+  ipv6?: string;
+  error?: string;
+}
+
+export interface VncViewer {
+  address: string;
+  mode: "h264" | "jpeg" | "raw";
+  encrypted: boolean;
+}
+
+export interface VncState {
+  enabled: boolean;
+  port: number;
+  vncPassword: boolean;
+  maxViewers: number;
+  viewers: VncViewer[];
+  error?: string;
+}
+
+export interface LocalAccess {
+  enabled: boolean;
+  remoteSession: boolean;
 }
 
 export interface NetworkState {
   interface_name?: string;
   mac_address?: string;
-  ipv4?: string;
+  ipv4_address?: string;
   ipv4_addresses?: string[];
-  ipv6?: string;
+  ipv6_address?: string;
   ipv6_addresses?: IPv6Address[];
   ipv6_link_local?: string;
   ipv6_gateway?: string;
@@ -1051,18 +993,9 @@ export interface NetworkState {
   hostname?: string;
 
   setNetworkState: (state: NetworkState) => void;
-  setDhcpLease: (lease: NetworkState["dhcp_lease"]) => void;
-  setDhcpLeaseExpiry: (expiry: Date) => void;
 }
 
-export type IPv6Mode =
-  | "disabled"
-  | "slaac"
-  | "dhcpv6"
-  | "slaac_and_dhcpv6"
-  | "static"
-  | "link_local"
-  | "unknown";
+export type IPv6Mode = "disabled" | "slaac" | "static" | "link_local" | "unknown";
 export type IPv4Mode = "disabled" | "static" | "dhcp" | "unknown";
 export type LLDPMode = "disabled" | "basic" | "all" | "unknown";
 export type mDNSMode = "disabled" | "auto" | "ipv4_only" | "ipv6_only" | "unknown";
@@ -1082,7 +1015,7 @@ export interface IPv6StaticConfig {
 }
 
 export interface NetworkSettings {
-  dhcp_client: string;
+  dhcp_client?: string;
   hostname: string | null;
   domain: string | null;
   http_proxy: string | null;
@@ -1101,19 +1034,9 @@ export interface NetworkSettings {
   time_sync_http_urls?: string[];
 }
 
-export const useNetworkStateStore = create<NetworkState>((set, get) => ({
-  setNetworkState: (state: NetworkState) => set(state),
-  setDhcpLease: (lease: NetworkState["dhcp_lease"]) => set({ dhcp_lease: lease }),
-  setDhcpLeaseExpiry: (expiry: Date) => {
-    const lease = get().dhcp_lease;
-    if (!lease) {
-      console.warn("No lease found");
-      return;
-    }
-
-    lease.lease_expiry = expiry;
-    set({ dhcp_lease: lease });
-  },
+export const useNetworkStateStore = create<NetworkState>(set => ({
+  setNetworkState: (state: NetworkState) =>
+    set(({ setNetworkState }) => ({ ...state, setNetworkState }), true),
 }));
 
 export interface KeySequenceStep {
@@ -1210,6 +1133,10 @@ export const useMacrosStore = create<MacrosState>((set, get) => ({
       throw new Error("JSON-RPC send function not available");
     }
 
+    if (!get().initialized) {
+      throw new Error("Cannot save: the macros of the device are not loaded");
+    }
+
     if (macros.length > MAX_TOTAL_MACROS) {
       console.error(`Cannot save: exceeded maximum of ${MAX_TOTAL_MACROS} macros`);
       throw new Error(`Cannot save: exceeded maximum of ${MAX_TOTAL_MACROS} macros`);
@@ -1223,18 +1150,6 @@ export const useMacrosStore = create<MacrosState>((set, get) => ({
         throw new Error(
           `Cannot save: macro "${macro.name}" exceeds maximum of ${MAX_STEPS_PER_MACRO} steps`,
         );
-      }
-
-      for (let i = 0; i < macro.steps.length; i++) {
-        const step = macro.steps[i];
-        if (step.keys && step.keys.length > MAX_KEYS_PER_STEP) {
-          console.error(
-            `Cannot save: macro "${macro.name}" step ${i + 1} exceeds maximum of ${MAX_KEYS_PER_STEP} keys`,
-          );
-          throw new Error(
-            `Cannot save: macro "${macro.name}" step ${i + 1} exceeds maximum of ${MAX_KEYS_PER_STEP} keys`,
-          );
-        }
       }
     }
 
@@ -1286,4 +1201,75 @@ export const useFailsafeModeStore = create<FailsafeModeState>(set => ({
   isFailsafeMode: false,
   reason: "",
   setFailsafeMode: (active, reason) => set({ isFailsafeMode: active, reason }),
+}));
+
+export interface AgentActivity {
+  token: string;
+  client: string;
+  action: string;
+  pointer?: { x: number; y: number };
+  click?: boolean;
+  dragFrom?: { x: number; y: number };
+}
+
+export interface AgentState {
+  activity: AgentActivity | null;
+  active: boolean;
+  pointer: {
+    x: number;
+    y: number;
+    clicks: number;
+    dragFrom?: { x: number; y: number };
+  } | null;
+  otherTokens: number;
+  personControl: boolean;
+  videoShown: boolean;
+  nudge: number;
+  applyActivity: (activity: AgentActivity) => void;
+  setPersonControl: (personControl: boolean) => void;
+  setVideoShown: (videoShown: boolean) => void;
+  noteBlockedInput: () => void;
+}
+
+const agentIdleMs = 20_000;
+const agentLastSeen = new Map<string, number>();
+let agentIdleTimer: ReturnType<typeof setTimeout> | undefined;
+
+export const agentWatching = (state: AgentState) =>
+  state.active && !state.personControl && state.videoShown;
+
+export const useAgentStore = create<AgentState>((set, get) => ({
+  activity: null,
+  active: false,
+  pointer: null,
+  otherTokens: 0,
+  personControl: false,
+  videoShown: false,
+  nudge: 0,
+  applyActivity: activity => {
+    const now = Date.now();
+    agentLastSeen.set(activity.token, now);
+    for (const [token, seen] of agentLastSeen) {
+      if (now - seen > agentIdleMs) agentLastSeen.delete(token);
+    }
+
+    const previous = get().pointer;
+    const pointer = activity.pointer
+      ? {
+          ...activity.pointer,
+          clicks: (previous?.clicks ?? 0) + (activity.click ? 1 : 0),
+          dragFrom: activity.dragFrom,
+        }
+      : previous;
+    set({ activity, active: true, pointer, otherTokens: agentLastSeen.size - 1 });
+
+    clearTimeout(agentIdleTimer);
+    agentIdleTimer = setTimeout(() => {
+      agentLastSeen.clear();
+      set({ active: false, pointer: null, otherTokens: 0 });
+    }, agentIdleMs);
+  },
+  setPersonControl: personControl => set({ personControl }),
+  setVideoShown: videoShown => set({ videoShown }),
+  noteBlockedInput: () => set(state => ({ nudge: state.nudge + 1 })),
 }));

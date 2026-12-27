@@ -41,18 +41,28 @@ var releaseHeldInput = func() {
 	_ = rpcHidReport(gadget.ReleaseMouseButtons)
 }
 
+func activeSession() *Session {
+	sessionSwitchMu.Lock()
+	defer sessionSwitchMu.Unlock()
+	return currentSession
+}
+
 func takeOverCurrentSession(next *Session) {
 	sessionSwitchMu.Lock()
 	defer sessionSwitchMu.Unlock()
 
 	prev := currentSession
 	currentSession = next
+	if prev != nil {
+		prev.retireInput()
+	}
+	osServicesBrowserSwitched(next)
 	cancelKeyboardMacro()
 	if prev == nil {
 		return
 	}
+	releasePersonControl(prev)
 	writeJSONRPCEvent("otherSessionConnected", nil, prev)
-	prev.retireInput()
 	releaseHeldInput()
 	peerConn := prev.peerConnection
 	go func() {
@@ -66,10 +76,12 @@ func endSessionInput(s *Session) {
 	defer sessionSwitchMu.Unlock()
 
 	s.retireInput()
+	releasePersonControl(s)
 	if s != currentSession {
 		return
 	}
 	cancelKeyboardMacro()
 	releaseHeldInput()
 	currentSession = nil
+	osServicesBrowserSwitched(nil)
 }

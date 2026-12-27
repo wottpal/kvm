@@ -1,5 +1,9 @@
 import { useCallback } from "react";
 
+import notifications from "@/notifications";
+import { isMac, sleep } from "@/utils";
+import { callJsonRpc } from "@/utils/jsonrpc";
+import { useCopyToClipboard } from "@components/useCopyToClipBoard";
 import {
   type GuestClipboardState,
   useCapability,
@@ -8,10 +12,6 @@ import {
   useVideoStore,
 } from "@hooks/stores";
 import useKeyboard from "@hooks/useKeyboard";
-import { useCopyToClipboard } from "@components/useCopyToClipBoard";
-import notifications from "@/notifications";
-import { isMac, sleep } from "@/utils";
-import { callJsonRpc } from "@/utils/jsonrpc";
 import { m } from "@localizations/messages.js";
 
 // Wire limit of the OS Services clipboard service, in UTF-8 bytes.
@@ -55,6 +55,19 @@ export type PasteResult = "pasted" | "unavailable" | "failed";
 
 export function clipboardShortcut(key: "V" | "C") {
   return isMac() ? `⌘⇧${key}` : `Ctrl+Shift+${key}`;
+}
+
+// Ctrl+Shift+V and Ctrl+Shift+C (Cmd on macOS) move the clipboard between
+// this browser and the target while OS Services on the target offers that
+// direction. Without it they reach the target as keystrokes.
+export function takesClipboardChord(
+  e: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "shiftKey" | "altKey" | "code">,
+  guest: Pick<GuestClipboardState, "read" | "write"> | null,
+) {
+  if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey) return false;
+  if (e.code === "KeyV") return guest?.write === true;
+  if (e.code === "KeyC") return guest?.read === true;
+  return false;
 }
 
 // The chord that pastes on the guest. A Linux terminal takes Ctrl+V for a
@@ -166,7 +179,9 @@ export default function useGuestClipboard() {
           }
           // The chord that triggered this left Ctrl/Shift held on the guest.
           await resetKeyboardState();
-          await executeMacro([{ ...pasteShortcut(guestClipboard), delay: shortcutDelay }]);
+          if (!(await executeMacro([{ ...pasteShortcut(guestClipboard), delay: shortcutDelay }]))) {
+            throw new Error("the paste shortcut did not reach the target computer");
+          }
           return "pasted";
         } catch (error) {
           notifications.error(m.clipboard_guest_error({ error: String(error) }));
@@ -197,7 +212,9 @@ export default function useGuestClipboard() {
       try {
         // The chord that triggered this left modifiers held on the guest.
         await resetKeyboardState();
-        await executeMacro([{ ...copyShortcut(guestClipboard), delay: shortcutDelay }]);
+        if (!(await executeMacro([{ ...copyShortcut(guestClipboard), delay: shortcutDelay }]))) {
+          throw new Error("the copy shortcut did not reach the target computer");
+        }
         await sleep(guestCopySettleMs);
         const content = await guestRpc<GuestClipboardContent>("guestClipboardGet", {});
         if (content.status === "unsupported") {

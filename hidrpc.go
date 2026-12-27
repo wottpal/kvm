@@ -14,7 +14,7 @@ import (
 
 var hidWheelReport = rpcWheelReport
 
-func handleHidRPCMessage(message hidrpc.Message, session *Session) {
+func handleHidRPCMessage(message hidrpc.Message, session *Session, admission uint64) {
 	var rpcErr error
 
 	switch message.Type() {
@@ -35,12 +35,25 @@ func handleHidRPCMessage(message hidrpc.Message, session *Session) {
 			logger.Warn().Err(err).Msg("failed to get keyboard macro report")
 			return
 		}
-		rpcErr = rpcExecuteKeyboardMacro(session, keyboardMacroReport.Steps)
+		recordHumanInput()
+		rpcErr = rpcExecuteKeyboardMacro(session, keyboardMacroReport.Run, keyboardMacroReport.Steps, admission)
+	case hidrpc.TypeTypeText:
+		typeText, err := message.TypeText()
+		if err != nil {
+			logger.Warn().Err(err).Msg("failed to get type text message")
+			return
+		}
+		recordHumanInput()
+		rpcErr = rpcTypeText(session, typeText, admission)
 	case hidrpc.TypeCancelKeyboardMacroReport:
 		if session.acceptsInput() {
 			rpcCancelKeyboardMacro()
 		}
 		return
+	case hidrpc.TypeKeypressReport, hidrpc.TypeKeyboardReport:
+		keyboardMacroExec.Lock()
+		rpcErr = session.input(func() error { return handleHidRPCInput(message, session) })
+		keyboardMacroExec.Unlock()
 	default:
 		rpcErr = session.input(func() error { return handleHidRPCInput(message, session) })
 	}
@@ -55,6 +68,7 @@ func handleHidRPCMessage(message hidrpc.Message, session *Session) {
 func handleHidRPCInput(message hidrpc.Message, session *Session) error {
 	switch message.Type() {
 	case hidrpc.TypeKeypressReport, hidrpc.TypeKeyboardReport:
+		recordHumanInput()
 		return handleHidRPCKeyboardInput(message)
 	case hidrpc.TypeKeypressKeepAliveReport:
 		return handleHidRPCKeypressKeepAlive(session)
@@ -63,18 +77,21 @@ func handleHidRPCInput(message hidrpc.Message, session *Session) error {
 		if err != nil {
 			return fmt.Errorf("failed to get pointer report: %w", err)
 		}
+		recordHumanMouseReport(pointerReport.Button)
 		return rpcAbsMouseReport(pointerReport.X, pointerReport.Y, pointerReport.Button)
 	case hidrpc.TypeMouseReport:
 		mouseReport, err := message.MouseReport()
 		if err != nil {
 			return fmt.Errorf("failed to get mouse report: %w", err)
 		}
+		recordHumanMouseReport(mouseReport.Button)
 		return rpcRelMouseReport(mouseReport.DX, mouseReport.DY, mouseReport.Button)
 	case hidrpc.TypeWheelReport:
 		wheelReport, err := message.WheelReport()
 		if err != nil {
 			return fmt.Errorf("failed to get wheel report: %w", err)
 		}
+		recordHumanInput()
 		return hidWheelReport(wheelReport.DeltaY, wheelReport.DeltaX)
 	default:
 		logger.Warn().Uint8("type", uint8(message.Type())).Msg("unknown HID RPC message type")
@@ -83,57 +100,51 @@ func handleHidRPCInput(message hidrpc.Message, session *Session) error {
 }
 
 func onHidMessage(msg hidQueueMessage, session *Session) {
-	data := msg.Data
-
-	// The bytes are keystrokes, pastes included (a pasted password): they
-	// are logged at debug level only, not with the slow-message warning or a
-	// recovered panic (D15).
-	logContext := hidRPCLogger.With().
-		Str("channel", msg.channel).
-		Int("length", len(data))
-	if hidRPCLogger.GetLevel() <= zerolog.DebugLevel {
-		logContext = logContext.Bytes("data", data)
+	if msg.paste != nil {
+		msg.paste.start(session)
+		return
 	}
-	scopedLogger := logContext.Logger()
-	scopedLogger.Debug().Msg("HID RPC message received")
+	data := msg.Data
+	debugEnabled := hidRPCLogger.GetLevel() <= zerolog.DebugLevel
+
+	if debugEnabled {
+		hidRPCLogger.Debug().Str("channel", msg.channel).Bytes("data", data).Msg("HID RPC message received")
+	}
 
 	if len(data) < 1 {
-		scopedLogger.Warn().Msg("received empty data in HID RPC message handler")
+		hidRPCLogger.Warn().Str("channel", msg.channel).Int("length", len(data)).Msg("received empty data in HID RPC message handler")
 		return
 	}
 
 	var message hidrpc.Message
 
 	if err := hidrpc.Unmarshal(data, &message); err != nil {
-		scopedLogger.Warn().Err(err).Msg("failed to unmarshal HID RPC message")
+		hidRPCLogger.Warn().Str("channel", msg.channel).Int("length", len(data)).Err(err).Msg("failed to unmarshal HID RPC message")
 		return
 	}
 
-	if scopedLogger.GetLevel() <= zerolog.DebugLevel {
-		scopedLogger = scopedLogger.With().Str("descr", message.String()).Logger()
-	}
-
 	t := time.Now()
-	handleHidRPCMessageRecovering(message, session, scopedLogger)
+	handleHidRPCMessageRecovering(message, session, msg.admission)
 	d := time.Since(t)
 
 	if d > 200*time.Millisecond {
-		scopedLogger.Warn().Dur("duration", d).Msg("HID RPC message slow")
-	} else {
-		scopedLogger.Debug().Dur("duration", d).Msg("HID RPC message handled")
+		// Not the bytes: they are keystrokes, pastes included (D15).
+		hidRPCLogger.Warn().Str("channel", msg.channel).Int("length", len(data)).Dur("duration", d).Msg("HID RPC message slow")
+	} else if debugEnabled {
+		hidRPCLogger.Debug().Str("channel", msg.channel).Bytes("data", data).Str("descr", message.String()).Dur("duration", d).Msg("HID RPC message handled")
 	}
 }
 
 // handleHidRPCMessageRecovering contains a panic while handling one message
 // (D15): the queues run in plain goroutines, so a malformed message would
 // otherwise take the whole app down. The message is dropped and logged.
-func handleHidRPCMessageRecovering(message hidrpc.Message, session *Session, l zerolog.Logger) {
+func handleHidRPCMessageRecovering(message hidrpc.Message, session *Session, admission uint64) {
 	defer func() {
 		if r := recover(); r != nil {
-			l.Error().Interface("panic", r).Bytes("stack", debug.Stack()).Msg("HID RPC message handler panicked, message dropped")
+			hidRPCLogger.Error().Interface("panic", r).Bytes("stack", debug.Stack()).Msg("HID RPC message handler panicked, message dropped")
 		}
 	}()
-	handleHidRPCMessage(message, session)
+	handleHidRPCMessage(message, session, admission)
 }
 
 // Tunables
@@ -245,7 +256,7 @@ func reportHidRPC(params any, session *Session) {
 	case usbgadget.KeysDownState:
 		message, err = hidrpc.NewKeydownStateMessage(params).Marshal()
 	case hidrpc.KeyboardMacroState:
-		message, err = hidrpc.NewKeyboardMacroStateMessage(params.State, params.IsPaste).Marshal()
+		message, err = hidrpc.NewKeyboardMacroStateMessage(params.State, params.Run).Marshal()
 	default:
 		err = fmt.Errorf("unknown HID RPC message type: %T", params)
 	}

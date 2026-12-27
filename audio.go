@@ -42,6 +42,16 @@ func stopAudio() {
 	stopAudioLocked()
 }
 
+func syncAudioCapture() {
+	if !effectiveAudioEnabled() {
+		stopAudio()
+		return
+	}
+	if session := activeSession(); session != nil && session.AudioTrack != nil {
+		startAudio(session.AudioTrack)
+	}
+}
+
 // stopAudioIfOwner stops the audio capture only if it is currently bound to
 // track. Used on session teardown so capture doesn't keep writing samples to
 // a track whose peer connection has closed.
@@ -70,9 +80,6 @@ func stopAudioLocked() {
 // EPIPE/ESTRPIPE; errors that surface here (EBADFD, ENODEV, …) usually mean
 // the handle is dead — typically a USB gadget rebuild or host reattach.
 const reopenThreshold = 5
-
-// audioFrame is the capture's frame length; one frame is one RTP packet.
-const audioFrame = 20 * time.Millisecond
 
 func runAudioCapture(ctx context.Context, track *webrtc.TrackLocalStaticRTP, stopped chan<- struct{}) {
 	defer close(stopped)
@@ -103,7 +110,7 @@ func runAudioCapture(ctx context.Context, track *webrtc.TrackLocalStaticRTP, sto
 	// lost: the timestamp catches up with the time that passed and a new
 	// talkspurt starts, so a receiver doesn't take the next packet as late.
 	clockRate := float64(track.Codec().ClockRate)
-	ticks := uint32(audioFrame.Seconds() * clockRate)
+	ticks := uint32(audio.FrameDuration.Seconds() * clockRate)
 	packet := &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: uint16(rand.Uint32()), Timestamp: rand.Uint32()}}
 	talking := false
 	lastFrame := time.Now()
@@ -119,13 +126,6 @@ func runAudioCapture(ctx context.Context, track *webrtc.TrackLocalStaticRTP, sto
 		payload, err := capture.ReadEncoded(codec)
 		if err != nil {
 			if errors.Is(err, audio.ErrNoAudioData) {
-				// Partial period or idle ALSA — back off ~half a frame so we
-				// don't spin while the buffer fills.
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(10 * time.Millisecond):
-				}
 				continue
 			}
 			consecutiveErrors++
@@ -146,8 +146,8 @@ func runAudioCapture(ctx context.Context, track *webrtc.TrackLocalStaticRTP, sto
 
 		consecutiveErrors = 0
 		now := time.Now()
-		if gap := now.Sub(lastFrame); gap > 5*audioFrame {
-			packet.Timestamp += uint32((gap - audioFrame).Seconds() * clockRate)
+		if gap := now.Sub(lastFrame); gap > 5*audio.FrameDuration {
+			packet.Timestamp += uint32((gap - audio.FrameDuration).Seconds() * clockRate)
 			talking = false
 		}
 		lastFrame = now
@@ -197,10 +197,14 @@ func openCaptureWithBackoff(ctx context.Context) (*audio.ALSACapture, error) {
 
 // alsaCaptureDevice returns the ALSA device for the UAC1 gadget card.
 func alsaCaptureDevice() string {
+	return "hw:" + alsaGadgetCard() + ",0"
+}
+
+func alsaGadgetCard() string {
 	if card, ok := findALSACard("UAC1Gadget"); ok {
-		return "hw:" + strconv.Itoa(card) + ",0"
+		return strconv.Itoa(card)
 	}
-	return "hw:1,0"
+	return "1"
 }
 
 func findALSACard(cardID string) (int, bool) {

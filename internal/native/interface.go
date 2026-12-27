@@ -26,6 +26,8 @@ type NativeInterface interface {
 	VideoSetEncoderParams(params VideoEncoderParams) error
 	VideoRefreshRegions(req refresh.Request) error
 	VideoGrabFrame(maxWidth, maxHeight int, timeout time.Duration) (ScreenFrame, error)
+	VideoSnapshot(opts SnapshotOptions) (*Snapshot, error)
+	VideoSetJPEGStream(stream JPEGStream) error
 	GetLVGLVersion() (string, error)
 	UIObjHide(objName string) (bool, error)
 	UIObjShow(objName string) (bool, error)

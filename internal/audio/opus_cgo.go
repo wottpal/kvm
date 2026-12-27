@@ -20,7 +20,9 @@ static int jk_opus_configure(OpusEncoder *enc, int bitrate, int complexity) {
 import "C"
 
 import (
+	"errors"
 	"fmt"
+	"runtime"
 	"unsafe"
 )
 
@@ -67,4 +69,36 @@ func (e *OpusEncoder) Close() {
 		C.opus_encoder_destroy(e.enc)
 		e.enc = nil
 	}
+}
+
+// OpusDecoder decodes the browser's microphone (D14): the media line that
+// carries the speaker's Opus carries the microphone in the same codec. It
+// decodes to the microphone's rate, 16 kHz mono, whatever was encoded.
+type OpusDecoder struct{ dec *C.OpusDecoder }
+
+func NewOpusDecoder() (*OpusDecoder, error) {
+	var err C.int
+	dec := C.opus_decoder_create(C.opus_int32(MicSampleRate), 1, &err)
+	if err != C.OPUS_OK || dec == nil {
+		return nil, fmt.Errorf("opus_decoder_create: %d", int(err))
+	}
+	d := &OpusDecoder{dec: dec}
+	// It lives as long as its microphone, which has no close for it.
+	runtime.AddCleanup(d, func(dec *C.OpusDecoder) { C.opus_decoder_destroy(dec) }, dec)
+	return d, nil
+}
+
+// Decode decodes one packet into pcm (OpusMaxFrame samples) and returns the
+// number of samples.
+func (d *OpusDecoder) Decode(pcm []int16, packet []byte) (int, error) {
+	if len(packet) == 0 || len(pcm) == 0 {
+		return 0, errors.New("opus_decode: nothing to decode")
+	}
+	n := C.opus_decode(d.dec, (*C.uchar)(unsafe.Pointer(&packet[0])), C.opus_int32(len(packet)),
+		(*C.opus_int16)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)), 0)
+	runtime.KeepAlive(d)
+	if n < 0 {
+		return 0, fmt.Errorf("opus_decode: %d", int(n))
+	}
+	return int(n), nil
 }

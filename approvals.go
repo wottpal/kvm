@@ -442,20 +442,16 @@ func approvalsScreen(ctx context.Context) ([]byte, error) {
 		videoPauseMu.Unlock()
 		return nil, errApprovalsScreenServiceVideo
 	}
-	cold := getActiveSessions() == 0 && videoPausedBy == nil
+	cold := getActiveSessions() == 0 && videoPausedBy == nil && !vncVideoHeld.Load()
 	if cold {
+		stopVideoSleepModeTicker()
 		_ = nativeInstance.VideoStart()
 	}
 	videoPauseMu.Unlock()
 	if cold {
-		defer func() {
-			videoPauseMu.Lock()
-			defer videoPauseMu.Unlock()
-			if getActiveSessions() == 0 {
-				_ = nativeInstance.VideoStop()
-				startVideoSleepModeTicker()
-			}
-		}()
+		// Stops the capture unless a session, a VNC viewer or a screenshot
+		// has started to use it, and arms the sleep timer again.
+		defer releaseVideo("approval_screen")
 	}
 	frame, err := nativeInstance.VideoGrabFrame(640, 480, timeout)
 	if err != nil {

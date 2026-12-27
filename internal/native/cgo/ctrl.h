@@ -59,11 +59,13 @@ typedef struct
 typedef void (jetkvm_video_state_handler_t)(jetkvm_video_state_t *state);
 typedef void (jetkvm_log_handler_t)(int level, const char *filename, const char *funcname, int line, const char *message);
 typedef void (jetkvm_rpc_handler_t)(const char *method, const char *params);
-typedef void (jetkvm_video_handler_t)(const uint8_t *frame, ssize_t len, uint64_t pts_us);
+typedef void (jetkvm_video_handler_t)(const uint8_t *frame, ssize_t len, uint64_t pts_us, int codec);
+typedef void (jetkvm_jpeg_handler_t)(const uint8_t *frame, ssize_t len, uint64_t pts_us);
 typedef void (jetkvm_indev_handler_t)(int code);
 
 void jetkvm_set_log_handler(jetkvm_log_handler_t *handler);
 void jetkvm_set_video_handler(jetkvm_video_handler_t *handler);
+void jetkvm_set_jpeg_handler(jetkvm_jpeg_handler_t *handler);
 void jetkvm_set_indev_handler(jetkvm_indev_handler_t *handler);
 void jetkvm_set_rpc_handler(jetkvm_rpc_handler_t *handler);
 void jetkvm_call_rpc_handler(const char *method, const char *params);
@@ -74,7 +76,7 @@ void jetkvm_ui_set_var(const char *name, const char *value);
 const char *jetkvm_ui_get_var(const char *name);
 
 void jetkvm_ui_init(u_int16_t rotation);
-void jetkvm_ui_tick();
+uint32_t jetkvm_ui_tick();
 
 
 void jetkvm_ui_set_rotation(u_int16_t rotation);
@@ -115,11 +117,43 @@ int jetkvm_video_get_codec_type();
 int jetkvm_video_set_edid(const char *edid_hex);
 char *jetkvm_video_get_edid_hex();
 char *jetkvm_video_log_status();
+#define JETKVM_VIDEO_SNAPSHOT_OK 0
+#define JETKVM_VIDEO_SNAPSHOT_NO_FRAME -1
+#define JETKVM_VIDEO_SNAPSHOT_BAD_REGION -2
+#define JETKVM_VIDEO_SNAPSHOT_FAILED -3
+
+#define JETKVM_VIDEO_SNAPSHOT_MAX_WIDTH 1280
+#define JETKVM_VIDEO_SNAPSHOT_MAX_HEIGHT 720
+#define JETKVM_VIDEO_SNAPSHOT_MAX_BYTES (JETKVM_VIDEO_SNAPSHOT_MAX_WIDTH * JETKVM_VIDEO_SNAPSHOT_MAX_HEIGHT)
+
+typedef struct
+{
+    uint32_t crop_x, crop_y, crop_width, crop_height;
+    bool fingerprint_only;
+    int timeout_ms;
+    uint8_t *out;
+} jetkvm_video_snapshot_request_t;
+
+typedef struct
+{
+    uint32_t len;
+    uint32_t source_width, source_height;
+    uint32_t width, height;
+    uint64_t fingerprint;
+} jetkvm_video_snapshot_result_t;
+
+int jetkvm_video_snapshot(const jetkvm_video_snapshot_request_t *request, jetkvm_video_snapshot_result_t *result);
+
+#define JETKVM_VIDEO_JPEG_MAX_BYTES (1920 * 1080)
+
+void jetkvm_video_set_jpeg_stream(bool enabled, uint32_t fps, uint32_t quality);
+int jetkvm_video_set_transport(int sock_fd, int ring_fd);
 jetkvm_video_state_t *jetkvm_video_get_status();
 
 void video_report_format(bool ready, const char *error, u_int16_t width, u_int16_t height, double frame_per_second);
 void video_send_format_report();
-int video_send_frame(const uint8_t *frame, ssize_t len, uint64_t pts_us);
+int video_send_frame(const uint8_t *frame, ssize_t len, uint64_t pts_us, int codec);
+int video_send_jpeg(const uint8_t *frame, ssize_t len, uint64_t pts_us);
 int video_set_encoder_params(const jetkvm_venc_params_t *params);
 int video_refresh_regions(const jetkvm_rect_t *rects, int count, int qp, int frames);
 int video_grab_frame(uint8_t *out, int cap, int max_w, int max_h, int timeout_ms, int *w, int *h);

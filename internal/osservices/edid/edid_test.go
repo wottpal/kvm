@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -52,7 +53,7 @@ func (m guestMode) String() string { return fmt.Sprintf("%dx%d", m.width, m.heig
 
 func build(t *testing.T, width, height int, serial uint32) []byte {
 	t.Helper()
-	got, err := edid.Build(width, height, serial)
+	got, err := edid.Build(width, height, serial, false)
 	if err != nil {
 		t.Fatalf("Build(%d, %d, %#08x): %v", width, height, serial, err)
 	}
@@ -184,15 +185,20 @@ func TestChecksumsVendorAndHeader(t *testing.T) {
 				if e[18] != 1 || e[19] != 3 || e[20]&0x80 == 0 {
 					t.Errorf("version %d.%d, input 0x%02X", e[18], e[19], e[20])
 				}
-				// Vendor 0x28B4, big-endian, is "JET" in 5-bit letters.
+				// Vendor 0x0D24, big-endian, is "CID" in 5-bit letters.
 				id := uint16(e[8])<<8 | uint16(e[9])
 				vendor := string([]byte{
 					byte('A' - 1 + (id>>10)&0x1F),
 					byte('A' - 1 + (id>>5)&0x1F),
 					byte('A' - 1 + id&0x1F),
 				})
-				if id != 0x28B4 || vendor != "JET" {
-					t.Errorf("vendor 0x%04X %q, want 0x28B4 \"JET\"", id, vendor)
+				if id != 0x0D24 || vendor != "CID" {
+					t.Errorf("vendor 0x%04X %q, want 0x0D24 \"CID\"", id, vendor)
+				}
+				// OS Services on the sender finds the KVM display by this
+				// monitor name prefix.
+				if name := monitorName(e); !strings.HasPrefix(name, "JetKVM") {
+					t.Errorf("monitor name %q does not start with JetKVM", name)
 				}
 			})
 		}
@@ -209,6 +215,17 @@ func findDescriptor(e []byte, tag byte) int {
 		}
 	}
 	return -1
+}
+
+// monitorName returns the text of the product name descriptor up to the line
+// feed, or "".
+func monitorName(e []byte) string {
+	offset := findDescriptor(e, 0xFC)
+	if offset < 0 {
+		return ""
+	}
+	name, _, _ := strings.Cut(string(e[offset+5:offset+18]), "\n")
+	return name
 }
 
 func TestSerialPlacement(t *testing.T) {
@@ -322,15 +339,17 @@ func TestPreferredTimingAndModeSet(t *testing.T) {
 			}
 
 			// Walk the CTA data blocks: one Video Data Block, one YCbCr 4:2:0
-			// Video Data Block with the 4:2:0-only modes, the HDMI VSDB,
-			// nothing else. A 4:2:0-only mode in the plain Video Data Block
-			// would claim RGB, which needs a 594 MHz link at 2160p60.
+			// Video Data Block with the 4:2:0-only modes, the HDMI VSDB, the
+			// Product Information Data Block, nothing else. A 4:2:0-only mode
+			// in the plain Video Data Block would claim RGB, which needs a
+			// 594 MHz link at 2160p60.
 			cta := e[block:]
 			seen := make([]bool, len(guestModes))
 			seen[mi] = true
 			native := 0
 			hdmi := false
 			ycbcr420 := false
+			productInfo := false
 			dtdStart := int(cta[2])
 			for offset := 4; offset < dtdStart; {
 				tag := cta[offset] >> 5
@@ -379,13 +398,25 @@ func TestPreferredTimingAndModeSet(t *testing.T) {
 						t.Errorf("HDMI VSDB % X", payload)
 					}
 					hdmi = true
+				case tag == 7 && length >= 1 && payload[0] == 0x21:
+					// BuildJet's OUI 30-52-53 for the vendor ID CID and
+					// version 0. The monitor name stays in the base block.
+					block := cta[offset : offset+1+length]
+					if length > 5 {
+						t.Errorf("Product Information Data Block holds a product name %q", payload[5:])
+					}
+					if !bytes.Equal(block, []byte{0xE5, 0x21, 0x30, 0x52, 0x53, 0x00}) {
+						t.Errorf("Product Information Data Block % X, want E5 21 30 52 53 00", block)
+					}
+					productInfo = true
 				default:
 					t.Errorf("unexpected CTA data block tag %d", tag)
 				}
 				offset += 1 + length
 			}
-			if !hdmi || !ycbcr420 {
-				t.Errorf("HDMI VSDB %t, YCbCr 4:2:0 Video Data Block %t", hdmi, ycbcr420)
+			if !hdmi || !ycbcr420 || !productInfo {
+				t.Errorf("HDMI VSDB %t, YCbCr 4:2:0 Video Data Block %t, Product Information Data Block %t",
+					hdmi, ycbcr420, productInfo)
 			}
 			wantNative := 0
 			if mode.vic != 0 && !mode.ycbcr420Only {
@@ -441,7 +472,7 @@ func TestSupported(t *testing.T) {
 		if got := edid.Supported(c.width, c.height); got != c.want {
 			t.Errorf("Supported(%d, %d) = %t, want %t", c.width, c.height, got, c.want)
 		}
-		got, err := edid.Build(c.width, c.height, 1)
+		got, err := edid.Build(c.width, c.height, 1, false)
 		if c.want {
 			continue
 		}
@@ -517,5 +548,77 @@ func TestHex(t *testing.T) {
 		if got := edid.Hex(c.in); got != c.want {
 			t.Errorf("Hex(% X) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestFastDisplay(t *testing.T) {
+	for _, tc := range []struct {
+		width, height, hz int
+	}{
+		{1280, 720, 240},
+		{1920, 1080, 225},
+		{2560, 1440, 120},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", tc.width, tc.height), func(t *testing.T) {
+			e, err := edid.Build(tc.width, tc.height, 1, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cta := e[block:]
+			if blockSum(e) != 0 || blockSum(cta) != 0 {
+				t.Fatal("bad block checksum")
+			}
+			d := decodeDTD(e[54:])
+			hz := float64(d.pixelClockKHz) * 1000 / float64(d.hTotal*d.vTotal)
+			if d.width != tc.width || d.height != tc.height || math.Abs(hz-float64(tc.hz)) > 0.1 {
+				t.Fatalf("preferred timing %+v at %.2f Hz, want %d Hz", d, hz, tc.hz)
+			}
+			limits := e[90:108]
+			if int(limits[6]) < tc.hz || uint32(limits[8])*uint32(d.hTotal) < d.pixelClockKHz || uint32(limits[9])*10000 < d.pixelClockKHz {
+				t.Errorf("the preferred timing exceeds the range limits %x", limits)
+			}
+			var formats []byte
+			linkMHz := 0
+			for blocks := cta[4:cta[2]]; len(blocks) > 0; {
+				size := int(blocks[0] & 31)
+				data := blocks[1 : size+1]
+				switch tag := blocks[0] >> 5; {
+				case tag == 2:
+					formats = data
+				case tag == 3 && bytes.HasPrefix(data, []byte{0x03, 0x0c, 0x00}):
+					linkMHz = max(linkMHz, int(data[6])*5)
+				case tag == 3 && bytes.HasPrefix(data, []byte{0xd8, 0x5d, 0xc4}):
+					if limit := int(data[4]) * 5; limit <= 340 || data[5]&0x80 == 0 {
+						t.Errorf("HDMI Forum block %x offers %d MHz without the HDMI 2.0 link", data, limit)
+					} else {
+						linkMHz = limit
+					}
+				}
+				blocks = blocks[size+1:]
+			}
+			if uint32(linkMHz)*1000 < d.pixelClockKHz {
+				t.Errorf("the link offers %d MHz, the preferred timing needs %d kHz", linkMHz, d.pixelClockKHz)
+			}
+			for _, vic := range []byte{4, 16} {
+				if !bytes.Contains(formats, []byte{vic}) {
+					t.Errorf("no 60 Hz mode with VIC %d in %x", vic, formats)
+				}
+			}
+			// Without the preferred timing, the largest mode is the size that
+			// the user chose, or 1440p for the smaller 720p.
+			if got := decodeDTD(cta[cta[2]:]); got.is(guestModes[2]) == (tc.height == 1080) {
+				t.Errorf("detailed timing %+v", got)
+			}
+		})
+	}
+}
+
+func TestFast2160pIsThe60HzDisplay(t *testing.T) {
+	got, err := edid.Build(3840, 2160, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, build(t, 3840, 2160, 1)) {
+		t.Error("2160p has no mode above 60 Hz that fits the link")
 	}
 }

@@ -2,84 +2,82 @@ package usbgadget
 
 import "testing"
 
-// The host link's network function (FORK.md D17) has its IN endpoints
-// counted, and comes before the external function (OS Services, order
-// 5000): the external function's endpoint, and whether it needs the spare
-// one, take the network function into account, and the network function's
-// endpoints don't depend on whether the external function is on.
-func TestNetworkFunctionComesBeforeTheExternalFunction(t *testing.T) {
-	devices := defaultUsbGadgetDevices
-	devices.Network = true
-	u, f := externalTestGadget(devices)
-	if networkConfig.order >= f.Order {
-		t.Fatalf("network function order %d, want before the external function's %d", networkConfig.order, f.Order)
+// The host link's network function (FORK.md D17) in upstream's endpoint
+// planner: whatever else is on, the gadget stays within the controller's IN
+// endpoints (one that doesn't fails to bind, keyboard included), and the
+// network function gets none that loses data. Only the camera, the
+// microphone and the external function (OS Services) may be left out for it.
+func TestEndpointLayoutWithTheHostLink(t *testing.T) {
+	on, lossy := false, 0
+	_, f := externalTestGadget(defaultUsbGadgetDevices)
+	f.Enabled = func() bool { return on }
+	withExternalFunction(t, f)
+
+	for set := range 1 << 10 {
+		bit := func(n int) bool { return set&(1<<n) != 0 }
+		devices := Devices{
+			AbsoluteMouse: bit(0),
+			RelativeMouse: bit(1),
+			Keyboard:      bit(2),
+			MassStorage:   bit(3),
+			SerialConsole: bit(4),
+			Audio:         bit(5),
+			Camera:        bit(6),
+			Microphone:    bit(7),
+			Network:       bit(8),
+		}
+		on = bit(9)
+		u := layoutTestGadget(devices)
+		u.configMap[f.Key] = f.configItem()
+		u.applyEndpointLayout()
+
+		want := devices
+		want.Camera, want.Microphone = u.effectiveDevices.Camera, u.effectiveDevices.Microphone
+		if u.effectiveDevices != want {
+			t.Errorf("%+v: left out more than the camera and the microphone: %+v", devices, u.effectiveDevices)
+		}
+		if !u.externalFits && !(on && devices.Network) {
+			t.Errorf("%+v, external %v: the external function doesn't fit without the host link", devices, on)
+		}
+		endpoints, _, ok := u.assignEndpoints(u.layoutFunctions(u.effectiveDevices, on && u.externalFits, u.layout), true)
+		if !ok {
+			t.Errorf("%+v, external %v: the layout asks for endpoints that don't work: %v", devices, on, endpoints)
+		}
+		network := endpoints["network"]
+		if !devices.Network {
+			continue
+		}
+		if len(network) != 2 {
+			t.Errorf("%+v: network endpoints %v, want 2", devices, network)
+			continue
+		}
+		if unreliableINEndpoint(network[0]) || network[1] > controllerINEndpoints {
+			t.Errorf("%+v, external %v: the network function has IN endpoints %v", devices, on, network)
+		}
+		if unreliableINEndpoint(network[1]) {
+			lossy++
+			// Sound on (the default) gives the planner an idle endpoint to
+			// place there instead.
+			if devices.Audio && !on && !devices.SerialConsole {
+				t.Errorf("%+v: the notification endpoint is %d", devices, network[1])
+			}
+		}
 	}
-	// Defaults: 5 IN endpoints, then the network function's 2.
-	if got := u.inEndpointsBefore(f.Order) + 1; got != 8 {
-		t.Fatalf("default devices and the host link: the external function's first IN endpoint %d, want 8", got)
-	}
-	if got := u.inEndpointsBefore(networkConfig.order) + 1; got != 6 {
-		t.Fatalf("default devices: the network function's first IN endpoint %d, want 6", got)
-	}
+	t.Logf("%d sets have the notification endpoint on one that loses data", lossy)
 }
 
-// For each set of enabled devices with the host link on, the external
-// function either gets a reliable IN endpoint the controller has, or is left
-// out of the gadget, which then binds without it.
-func TestExternalFunctionWithTheHostLink(t *testing.T) {
-	for set := 0; set < 1<<6; set++ {
-		devices := Devices{
-			AbsoluteMouse: set&1 != 0,
-			RelativeMouse: set&2 != 0,
-			Keyboard:      set&4 != 0,
-			MassStorage:   set&8 != 0,
-			SerialConsole: set&16 != 0,
-			Audio:         set&32 != 0,
-			Network:       true,
-		}
-		u, f := externalTestGadget(devices)
-		spareIN := u.externalNeedsSpareIN(f)
-		endpoint := u.inEndpointsBefore(f.Order) + 1
-		if spareIN {
-			endpoint++
-		}
-		fits := u.externalFitsController(f, spareIN)
-		if fits != (endpoint <= controllerINEndpoints) {
-			t.Errorf("%+v: endpoint %d, fits %v", devices, endpoint, fits)
-		}
-		if fits && unreliableINEndpoint(endpoint) {
-			t.Errorf("%+v: the external function's IN endpoint is %d", devices, endpoint)
-		}
-	}
-	// All of upstream's functions, the serial console and the host link
-	// leave no IN endpoint for the external function.
+// The devices of a KVM as it comes (upstream turns the camera and the
+// microphone on, #1956) and the host link: what stays on.
+func TestHostLinkWithTheDefaultDevices(t *testing.T) {
 	devices := defaultUsbGadgetDevices
-	devices.SerialConsole = true
-	devices.Network = true
-	u, f := externalTestGadget(devices)
-	if u.externalFitsController(f, u.externalNeedsSpareIN(f)) {
-		t.Fatal("serial console and host link: the external function fits, want it left out")
+	devices.Audio, devices.Camera, devices.Microphone, devices.Network = true, true, true, true
+	u := layoutTestGadget(devices)
+	u.applyEndpointLayout()
+	t.Logf("effective: %+v, endpoints %v", u.effectiveDevices, linkedEndpoints(u))
+	if network := linkedEndpoints(u)["network"]; unreliableINEndpoint(network[0]) || unreliableINEndpoint(network[1]) {
+		t.Errorf("the network function has IN endpoints %v", network)
 	}
-}
-
-// Without the host link, every set of upstream's functions leaves room for
-// the external function, as upstream's gadget does.
-func TestExternalFunctionFitsWithoutTheHostLink(t *testing.T) {
-	for set := 0; set < 1<<6; set++ {
-		devices := Devices{
-			AbsoluteMouse: set&1 != 0,
-			RelativeMouse: set&2 != 0,
-			Keyboard:      set&4 != 0,
-			MassStorage:   set&8 != 0,
-			SerialConsole: set&16 != 0,
-			Audio:         set&32 != 0,
-		}
-		u, f := externalTestGadget(devices)
-		if !u.externalFitsController(f, u.externalNeedsSpareIN(f)) {
-			t.Errorf("%+v: the external function does not fit", devices)
-		}
-	}
-	if udcINEndpoints != controllerINEndpoints {
-		t.Fatalf("udcINEndpoints %d, upstream's test counts %d", udcINEndpoints, controllerINEndpoints)
+	if !u.effectiveDevices.Network || !u.effectiveDevices.Keyboard || !u.effectiveDevices.MassStorage {
+		t.Fatalf("left out: %+v", u.effectiveDevices)
 	}
 }

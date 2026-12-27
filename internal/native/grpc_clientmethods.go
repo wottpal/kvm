@@ -4,6 +4,9 @@ import (
 	"context"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	pb "github.com/jetkvm/kvm/internal/native/proto"
 	"github.com/jetkvm/kvm/internal/native/refresh"
 )
@@ -84,13 +87,48 @@ func (c *GRPCClient) VideoStop() error {
 	return err
 }
 
-func (c *GRPCClient) VideoStart() error {
-	_, err := c.client.VideoStart(context.Background(), &pb.Empty{})
+func (c *GRPCClient) VideoRequestKeyframe() error {
+	_, err := c.client.VideoRequestKeyframe(context.Background(), &pb.Empty{})
 	return err
 }
 
-func (c *GRPCClient) VideoRequestKeyframe() error {
-	_, err := c.client.VideoRequestKeyframe(context.Background(), &pb.Empty{})
+func (c *GRPCClient) VideoSetJPEGStream(stream JPEGStream) error {
+	_, err := c.client.VideoSetJPEGStream(context.Background(), &pb.VideoSetJPEGStreamRequest{
+		Enabled: stream.Enabled,
+		Fps:     int32(stream.FPS),
+		Quality: int32(stream.Quality),
+	})
+	return err
+}
+
+func (c *GRPCClient) VideoSnapshot(opts SnapshotOptions) (*Snapshot, error) {
+	resp, err := c.client.VideoSnapshot(context.Background(), &pb.VideoSnapshotRequest{
+		CropX:           int32(opts.CropX),
+		CropY:           int32(opts.CropY),
+		CropWidth:       int32(opts.CropWidth),
+		CropHeight:      int32(opts.CropHeight),
+		TimeoutMs:       int32(opts.Timeout.Milliseconds()),
+		FingerprintOnly: opts.FingerprintOnly,
+	})
+	switch status.Code(err) {
+	case codes.OK:
+	case codes.Unavailable:
+		return nil, ErrSnapshotNoFrame
+	default:
+		return nil, err
+	}
+	return &Snapshot{
+		JPEG:         resp.Jpeg,
+		SourceWidth:  int(resp.SourceWidth),
+		SourceHeight: int(resp.SourceHeight),
+		Width:        int(resp.Width),
+		Height:       int(resp.Height),
+		Fingerprint:  resp.Fingerprint,
+	}, nil
+}
+
+func (c *GRPCClient) VideoStart() error {
+	_, err := c.client.VideoStart(context.Background(), &pb.Empty{})
 	return err
 }
 

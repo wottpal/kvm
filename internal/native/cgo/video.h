@@ -1,6 +1,8 @@
 #ifndef VIDEO_DAEMON_VIDEO_H
 #define VIDEO_DAEMON_VIDEO_H
 
+#include "ctrl.h"
+
 /**
  * @brief Initialize the video subsystem
  *
@@ -68,5 +70,9 @@ void video_set_codec_type(int type);
  * @brief Get the codec type (0 = H.264, 1 = H.265)
  */
 int video_get_codec_type();
+
+int video_snapshot(const jetkvm_video_snapshot_request_t *request, jetkvm_video_snapshot_result_t *result);
+
+void video_set_jpeg_stream(bool enabled, uint32_t fps, uint32_t quality);
 
 #endif //VIDEO_DAEMON_VIDEO_H

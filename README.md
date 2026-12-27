@@ -26,12 +26,12 @@ unless FORK.md says otherwise.
   with the generator versions in the generated files' headers (protoc 3.21.12, protoc-gen-go v1.36.11,
   protoc-gen-go-grpc v1.6.1). Never edit `third_party/blitzkvm-approval/` by hand: `scripts/fork/sync_approval.sh
   <blitzkvm checkout>` copies BlitzKVM's `approval/` module from a pushed commit, and CI compares the copy.
-- **Version.** Release builds use the latest upstream release whose changes the merge base holds (`VERSION=0.5.11`
+- **Version.** Release builds use the latest upstream release whose changes the merge base holds (`VERSION=0.5.12`
   now), never a `-dev` or other pre-release version, which sorts below the release.
 
 Do: `fix(video): keep the EDID when the app restarts (D08)` with FORK.md's D08 updated in the same commit.
 Don't: edit `ui/src/…`, add a config key, `git push --tags` (it pushes every local tag), or build
-`VERSION=0.5.11-dev`.
+`VERSION=0.5.12-dev`.
 
 ### Playbook
 
@@ -43,14 +43,16 @@ so the build image is built locally from `Dockerfile.build` (Go 1.26.10); rebuil
 | Set up a clone                | FORK.md, **Procedures › Set up a clone** (adds `upstream` without tags and with pushing disabled)             |
 | Build image                   | `DOCKER_BUILD_TAG=jetkvm-buildkit:go1.26.10 bash -c 'source scripts/build_utils.sh && build_docker_image'`    |
 | Web UI, embedded by `go:embed` | `nvm use "$(cat ui/.nvmrc)" && make frontend` (Node 22)                                                       |
-| Release binary                | `make build_release VERSION=0.5.11 DOCKER_BUILD_TAG=jetkvm-buildkit:go1.26.10` → `bin/jetkvm_app`            |
-| Vet and test, as CI's `build` | `docker run --rm --platform linux/amd64 --entrypoint sh -v "$PWD":/src -w /src -e GOFLAGS=-buildvcs=false jetkvm-buildkit:go1.26.10 -c 'go vet ./... && go test ./...'` |
-| 32-bit tests, as `fork-checks` | the same container with `GOARCH=386 CGO_ENABLED=0 go test ./internal/hidrpc/ ./internal/webguard/ ./internal/redact/ ./internal/websecure/ ./internal/native/refresh/ ./internal/hostlink/` |
+| Release binary                | `make build_release VERSION=0.5.12 DOCKER_BUILD_TAG=jetkvm-buildkit:go1.26.10` → `bin/jetkvm_app`            |
+| Vet and test, as CI's `build` | `docker run --rm --privileged --platform linux/amd64 --entrypoint sh -v "$PWD":/src -w /src -e GOFLAGS=-buildvcs=false jetkvm-buildkit:go1.26.10 -c 'go vet ./... && go test ./...'` |
+| 32-bit tests, as `fork-checks` | the same container with `GOARCH=386 CGO_ENABLED=0 go test ./internal/hidrpc/ ./internal/webguard/ ./internal/websecure/ ./internal/native/refresh/ ./internal/hostlink/` |
 | Divergence audit              | `git fetch upstream dev && python3 scripts/fork/audit_divergence.py` (`--staged` checks the index before a commit) |
 
-Since upstream 0.5.11 (#1786) the root package's tests build on linux/amd64 too, and CI's `build` job runs them with
-`-race`; only `video_pause_test.go` stays device-only. A test request to a device without a password must address it
-by IP (`guardedTestHost`): D15's DNS rebinding guard refuses httptest's `example.com`.
+The container runs as root, where the WireGuard and Tailscale tests want their own network namespace: add
+`--privileged`, or run them as another user, which skips them. `TestForwardingServesOnlyTheTunnel` also needs the
+host's `nf_tables` module, which Docker's and OrbStack's virtual machines lack; CI runs it with `sudo`. After a change
+to `rpcHandlers`, `go test -run TestAPIReferenceIsCurrent -update-api-reference .` updates `API.md`, and a method
+without a `Role` is open to admin API tokens (D06).
 
 **Release** (see FORK.md, **Releases**):
 
@@ -72,7 +74,7 @@ upstream status.
   computer that may be reachable only through it. Prefer **Test without installing**; an install over the network
   needs the boot guard (FORK.md, **Install on a device**).
 - Never factory-reset a device or remove `/userdata/jetkvm/approvals/` (the broker's keys and the owner's roster).
-- Never log or print passwords, keys or tokens; D15's redaction keeps them out of the app log, keep it that way.
+- Never log or print passwords, keys or tokens; the app log holds neither RPC parameters (upstream) nor keystrokes (D15), keep it that way.
 - When FORK.md and the code disagree, or an upstream change rewrites code a divergence depends on in a way that isn't
   mechanical, stop and ask the maintainer instead of choosing a side silently.
 
@@ -100,8 +102,10 @@ JetKVM is a high-performance, open-source KVM over IP (Keyboard, Video, Mouse) s
 
 - **Ultra-low Latency** - 1080p@60FPS video with 30-60ms latency using H.264 encoding. Smooth mouse and keyboard interaction for responsive remote control.
 - **Free & Optional Remote Access** - Remote management via JetKVM Cloud using WebRTC.
-- **Optional Tailscale Networking** - Built-in Tailscale status and control-server configuration, including custom [Headscale](https://headscale.net/)-compatible endpoints.
+- **Built-in Tailscale** - Join a tailnet from the settings page with no extra install, including custom [Headscale](https://headscale.net/)-compatible control servers.
+- **Built-in NetBird** - Join a [NetBird](https://netbird.io/) network from the settings page with no extra install, including a NetBird server that you host.
 - **Bonjour / DNS-SD Discovery** - JetKVM devices advertise themselves as `_jetkvm._tcp` on the local network, with TXT records exposing the firmware version, device ID, and setup state.
+- **Optional WireGuard VPN** - Connect the device to your own WireGuard server using the kernel's WireGuard, and reach it over the VPN.
 - **Open-source software** - Written in Golang on Linux. Easily customizable through SSH access to the JetKVM device.
 
 ## Contributing

@@ -25,7 +25,12 @@ type Devices struct {
 	Audio         bool `json:"audio"`
 	// Network is the host link (FORK.md D17). Not part of the saved
 	// configuration: a flag file outside it turns the link on.
-	Network bool `json:"-"`
+	Network    bool `json:"-"`
+	Camera     bool `json:"camera"`
+	Microphone bool `json:"microphone"`
+
+	// Stored apart from the switches, so that setUsbDevices keeps it.
+	PointerType PointerType `json:"-"`
 }
 
 // Config is a struct that represents the customizations for a USB gadget.
@@ -78,16 +83,16 @@ type UsbGadget struct {
 
 	keyboardHidFile *os.File
 	keyboardLock    sync.Mutex
-	wakeHidFile     *os.File
-	wakeHidLock     sync.Mutex
 	absMouseHidFile *os.File
 	absMouseLock    sync.Mutex
 	absMousePressed bool
 	absMouseButtons uint8
 	absMouseX       int
 	absMouseY       int
+	pointerType     PointerType // of the configured descriptor; hidLifecycle
 	relMouseHidFile *os.File
 	relMouseLock    sync.Mutex
+	relMousePressed bool
 	relMouseButtons uint8
 
 	keyboardState byte          // keyboard latched state (NumLock, CapsLock, ScrollLock, Compose, Kana)
@@ -100,7 +105,9 @@ type UsbGadget struct {
 	keyboardStateCtx    context.Context
 	keyboardStateCancel context.CancelFunc
 
-	enabledDevices Devices
+	enabledDevices   Devices
+	effectiveDevices Devices
+	layout           endpointLayout
 
 	strictMode bool // only intended for testing for now
 
@@ -119,7 +126,10 @@ type UsbGadget struct {
 	// open, with the descriptors for externalSpareIN. externalMustRelease:
 	// its Release failed, so the driver is stopped but still open, and the
 	// next configuration releases it first.
-	externalPrepared    bool
+	externalPrepared bool
+	// externalFits: the endpoint layout has room for the external function
+	// (applyEndpointLayout, FORK.md D17).
+	externalFits        bool
 	externalSpareIN     bool
 	externalMustRelease bool
 
@@ -131,8 +141,10 @@ type UsbGadget struct {
 	logSuppressionCounter map[string]int
 	logSuppressionLock    sync.Mutex
 
-	hidWriteTimeoutStreaks map[string]int
-	hidWriteStreakLock     sync.Mutex
+	hidWriteTimeoutStreaks    map[string]int
+	keyboardReportQueued      bool
+	hidWriteRecoveryAttempted bool
+	hidWriteStreakLock        sync.Mutex
 }
 
 const configFSPath = "/sys/kernel/config"
@@ -173,7 +185,6 @@ func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDev
 		customConfig:         *config,
 		configLock:           sync.Mutex{},
 		keyboardLock:         sync.Mutex{},
-		wakeHidLock:          sync.Mutex{},
 		absMouseLock:         sync.Mutex{},
 		relMouseLock:         sync.Mutex{},
 		txLock:               sync.Mutex{},
@@ -191,6 +202,8 @@ func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDev
 		logSuppressionCounter: make(map[string]int),
 
 		absMouseAccumulatedWheelY: 0,
+		absMouseX:                 absMouseMax / 2,
+		absMouseY:                 absMouseMax / 2,
 	}
 	if err := g.Init(); err != nil {
 		logger.Error().Err(err).Msg("failed to init USB gadget")
@@ -232,10 +245,6 @@ func (u *UsbGadget) Close() error {
 		u.keyboardHidFile.Close()
 		u.keyboardHidFile = nil
 	}
-	if u.wakeHidFile != nil {
-		u.wakeHidFile.Close()
-		u.wakeHidFile = nil
-	}
 	if u.absMouseHidFile != nil {
 		u.absMouseHidFile.Close()
 		u.absMouseHidFile = nil
@@ -255,10 +264,6 @@ func (u *UsbGadget) ResetHIDFiles() {
 	u.keyboardLock.Lock()
 	u.closeKeyboardHidFileLocked()
 	unlockWithLog(&u.keyboardLock, u.log, "keyboardHidFile reset")
-
-	u.wakeHidLock.Lock()
-	u.closeWakeHidFileLocked()
-	unlockWithLog(&u.wakeHidLock, u.log, "wakeHidFile reset")
 
 	u.absMouseLock.Lock()
 	if u.absMouseHidFile != nil {

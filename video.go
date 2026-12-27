@@ -12,39 +12,14 @@ import (
 
 var (
 	lastVideoState       native.VideoState
+	videoSleepModeLock   sync.Mutex
 	videoSleepModeCtx    context.Context
 	videoSleepModeCancel context.CancelFunc
 )
 
 const (
 	defaultVideoSleepModeDuration = 1 * time.Minute
-
-	// keyframeRequestInterval caps on-demand IDRs (receiver PLI/FIR, new
-	// sessions) at two per second. Requests inside the window coalesce into
-	// one that is sent when it ends, so none is lost.
-	keyframeRequestInterval = 500 * time.Millisecond
 )
-
-var keyframeRequests = make(chan string, 1)
-
-// requestKeyframe queues an encoder IDR request without blocking the caller.
-func requestKeyframe(reason string) {
-	select {
-	case keyframeRequests <- reason:
-	default: // one is already pending
-	}
-}
-
-func runKeyframeRequester() {
-	for reason := range keyframeRequests {
-		if err := nativeInstance.VideoRequestKeyframe(); err != nil {
-			nativeLogger.Warn().Err(err).Str("reason", reason).Msg("keyframe request failed")
-		} else {
-			nativeLogger.Debug().Str("reason", reason).Msg("requested keyframe")
-		}
-		time.Sleep(keyframeRequestInterval)
-	}
-}
 
 func triggerVideoStateUpdate() {
 	go func() {
@@ -92,7 +67,7 @@ func isHostDisplayAdvertised() bool {
 }
 
 func shouldAdvertiseHostDisplayLocked() bool {
-	return !config.HideDisplayWhenIdle || getActiveSessions() > 0 || osServicesDisplayEDID() != ""
+	return !config.HideDisplayWhenIdle || getActiveSessions() > 0 || vncVideoHeld.Load() || osServicesDisplayEDID() != ""
 }
 
 func setHostDisplayAdvertised(enabled bool, reason string, force bool) error {
@@ -222,6 +197,12 @@ func rpcSetVideoSleepMode(duration int) error {
 }
 
 func stopVideoSleepModeTicker() {
+	videoSleepModeLock.Lock()
+	defer videoSleepModeLock.Unlock()
+	stopVideoSleepModeTickerLocked()
+}
+
+func stopVideoSleepModeTickerLocked() {
 	nativeLogger.Trace().Msg("stopping HDMI sleep mode ticker")
 
 	if videoSleepModeCancel != nil {
@@ -237,6 +218,9 @@ func startVideoSleepModeTicker() {
 		return
 	}
 
+	videoSleepModeLock.Lock()
+	defer videoSleepModeLock.Unlock()
+
 	var duration time.Duration
 
 	if config.VideoSleepAfterSec == 0 {
@@ -244,12 +228,12 @@ func startVideoSleepModeTicker() {
 	} else if config.VideoSleepAfterSec > 0 {
 		duration = time.Duration(config.VideoSleepAfterSec) * time.Second
 	} else {
-		stopVideoSleepModeTicker()
+		stopVideoSleepModeTickerLocked()
 		return
 	}
 
 	// Stop any existing timer and goroutine
-	stopVideoSleepModeTicker()
+	stopVideoSleepModeTickerLocked()
 
 	// Create new context for this ticker
 	videoSleepModeCtx, videoSleepModeCancel = context.WithCancel(context.Background())
@@ -266,13 +250,16 @@ func doVideoSleepModeTicker(ctx context.Context, duration time.Duration) {
 	for {
 		select {
 		case <-timer.C:
-			if getActiveSessions() > 0 {
+			videoPauseMu.Lock()
+			if ctx.Err() != nil || getActiveSessions() > 0 || vncVideoHeld.Load() {
+				videoPauseMu.Unlock()
 				nativeLogger.Warn().Msg("not going to enter HDMI sleep mode because there are active sessions")
 				continue
 			}
 
 			nativeLogger.Trace().Msg("entering HDMI sleep mode")
 			_ = nativeInstance.VideoSetSleepMode(true)
+			videoPauseMu.Unlock()
 		case <-ctx.Done():
 			nativeLogger.Trace().Msg("HDMI sleep mode ticker stopped")
 			return

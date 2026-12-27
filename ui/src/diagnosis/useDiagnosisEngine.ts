@@ -1,23 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { useHidStore, useRTCStore, useVideoStore } from "@hooks/stores";
-import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
-import { isOnDevice } from "@/main";
 import api from "@/api";
+import { POLL_MS } from "@/connection/quality";
+import { useConnectionStatsStore } from "@/connection/store";
+import { isOnDevice } from "@/main";
 import { CLOUD_API } from "@/ui.config";
 import { isLinuxDesktop } from "@/utils";
+import { useHidStore, useRTCStore, useVideoStore } from "@hooks/stores";
+import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
 
+import { createAutoWake } from "./autoWake";
 import { diagnose, WAIT_LIMIT_MS, type Browser, type Facts } from "./diagnose";
 import { runSelfTest, type SelfTestResult } from "./selfTest";
 import { useDiagnosisStore } from "./store";
 
-const POLL_MS = 1000;
 const SELF_TEST_DELAY_MS = 2000;
 const RATE_WINDOW_MS = 2000;
 const RESUME_GRACE_MS = RATE_WINDOW_MS + POLL_MS;
 const FIRST_STATS_QUESTION = 7;
 const PROBE_TIMEOUT_MS = 2000;
 const PROBE_INTERVAL_MS = 3000;
+
+const autoWake = createAutoWake();
 
 function detectBrowser(): Browser {
   const ua = navigator.userAgent;
@@ -43,12 +47,6 @@ const readEnvironment = () => ({
   webrtcSupported: typeof RTCPeerConnection !== "undefined",
   h264Supported: detectH264(),
 });
-
-interface Sample {
-  at: number;
-  bytes: number;
-  frames: number;
-}
 
 interface VideoFacts {
   receivingBytes: boolean;
@@ -222,67 +220,45 @@ function useEdidIsDefault(rpcOpen: boolean) {
 
 function useVideoFacts(peerConnection: RTCPeerConnection | null, connected: boolean) {
   const [video, setVideo] = useState<VideoFacts>(noVideo);
-  const samples = useRef<Sample[]>([]);
+  const statsPeer = useConnectionStatsStore(state => state.peerConnection);
+  const points = useConnectionStatsStore(state => state.points);
+  const probedPlay = useRef(false);
   const setPlayError = useDiagnosisStore(state => state.setPlayError);
 
   useEffect(() => {
-    samples.current = [];
+    probedPlay.current = false;
     setPlayError(null);
-    if (!peerConnection || !connected) {
+  }, [peerConnection, connected, setPlayError]);
+
+  useEffect(() => {
+    const latest = points.at(-1);
+    if (!peerConnection || !connected || statsPeer !== peerConnection || !latest) {
       setVideo(noVideo);
       return;
     }
-    let cancelled = false;
-    let probedPlay = false;
+    const recent = points.filter(point => latest.at - point.at <= RATE_WINDOW_MS);
+    const receivingBytes = recent.some(point => point.bytes > 0);
+    const decodingFrames = recent.some(point => point.decoded > 0);
+    const codec = useConnectionStatsStore.getState().last?.codec ?? null;
 
-    const poll = async () => {
-      if (document.hidden) return;
-      const stats = await peerConnection.getStats().catch(() => null);
-      if (cancelled || !stats) return;
+    const element = useVideoStore.getState().videoElement;
+    const videoPlaying = !!element && !element.paused && element.readyState >= 3;
 
-      let bytes = 0;
-      let frames = 0;
-      let codec: Facts["codec"] = null;
-      stats.forEach(report => {
-        if (report.type !== "inbound-rtp" || report.kind !== "video") return;
-        bytes = report.bytesReceived ?? 0;
-        frames = report.framesDecoded ?? 0;
-        const mimeType = (stats.get(report.codecId)?.mimeType ?? "").toLowerCase();
-        if (mimeType === "video/h264") codec = "H.264";
-        if (mimeType === "video/h265") codec = "H.265";
-      });
+    if (element && element.paused && decodingFrames && !probedPlay.current) {
+      probedPlay.current = true;
+      element.play().then(
+        () => setPlayError(null),
+        (error: unknown) => setPlayError((error as DOMException | undefined)?.name ?? "Error"),
+      );
+    }
 
-      const now = Date.now();
-      samples.current = [
-        ...samples.current.filter(sample => now - sample.at <= RATE_WINDOW_MS),
-        { at: now, bytes, frames },
-      ];
-      if (samples.current.length < 2) return;
-      const oldest = samples.current[0];
-      const receivingBytes = bytes > oldest.bytes;
-      const decodingFrames = frames > oldest.frames;
-
-      const element = useVideoStore.getState().videoElement;
-      const videoPlaying = !!element && !element.paused && element.readyState >= 3;
-
-      if (element && element.paused && decodingFrames && !probedPlay) {
-        probedPlay = true;
-        element.play().then(
-          () => setPlayError(null),
-          (error: unknown) => setPlayError((error as DOMException | undefined)?.name ?? "Error"),
-        );
-      }
-
-      setVideo({ receivingBytes, decodingFrames, codec, videoPlaying });
-    };
-
-    void poll();
-    const interval = setInterval(poll, POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [peerConnection, connected, setPlayError]);
+    setVideo({
+      receivingBytes,
+      decodingFrames,
+      codec: codec === "H.264" || codec === "H.265" ? codec : null,
+      videoPlaying,
+    });
+  }, [peerConnection, connected, statsPeer, points, setPlayError]);
 
   return video;
 }
@@ -301,15 +277,24 @@ export function useDiagnosisEngine({
   const rpcOpen = useRTCStore(state => state.rpcDataChannel?.readyState === "open");
   const hdmiState = useVideoStore(state => state.hdmiState);
   const usbState = useHidStore(state => state.usbState);
-  const overrides = useDiagnosisStore(state => state.overrides);
   const playError = useDiagnosisStore(state => state.playError);
   const answerState = useDiagnosisStore(state => state.answerState);
   const kvmHostAddresses = useDiagnosisStore(state => state.kvmHostAddresses);
   const held = useDiagnosisStore(state => state.held);
   const publish = useDiagnosisStore(state => state.publish);
+  const { send } = useJsonRpc();
 
   const [environment] = useState(readEnvironment);
   const peerConnected = peerConnectionState === "connected";
+
+  useEffect(() => {
+    autoWake({ deviceId, rpcOpen, peerConnected, paused, hdmiState }, () =>
+      send("wakeHost", {}, (resp: JsonRpcResponse) => {
+        if ("error" in resp) console.error("Failed to wake host", resp.error);
+      }),
+    );
+  }, [deviceId, rpcOpen, peerConnected, paused, hdmiState, send]);
+
   const iceWasConnected = useIceWasConnected(peerConnection);
   const httpReachable = useProbe(isOnDevice && !socketOpen, probeDeviceStatus, false);
   const probeCloud = useCallback(
@@ -366,8 +351,7 @@ export function useDiagnosisEngine({
     ],
   );
 
-  const merged = useMemo(() => ({ ...live, ...overrides }), [live, overrides]);
-  const first = diagnose({ ...merged, msWaiting: 0 });
+  const first = diagnose({ ...live, msWaiting: 0 });
   const openQuestion = first.status === "waiting" ? first.question : 0;
   const heldVideo = held && openQuestion > 5;
   const running = openQuestion !== 0 && !heldVideo && !paused && !pageHidden;
@@ -423,8 +407,6 @@ export function useDiagnosisEngine({
     const { elapsed, since } = clock.current;
     const msWaiting =
       openQuestion === 0 ? 0 : elapsed + (since === null ? 0 : Math.max(0, now - since));
-    const liveFacts = { ...live, msWaiting };
-    const facts = { ...liveFacts, ...overrides };
-    publish(liveFacts, facts, paused ? { status: "ok" } : diagnose(facts));
-  }, [live, overrides, openQuestion, running, now, paused, publish]);
+    publish(paused ? { status: "ok" } : diagnose({ ...live, msWaiting }));
+  }, [live, openQuestion, running, now, paused, publish]);
 }
