@@ -24,7 +24,7 @@ unless FORK.md says otherwise.
   the merge base the audit diffs against.
 - **Generated and vendored code.** After editing `internal/native/proto/native.proto`, run `scripts/generate_proto.sh`
   with the generator versions in the generated files' headers (protoc 3.21.12, protoc-gen-go v1.36.11,
-  protoc-gen-go-grpc v1.6.1). Never edit `third_party/blitzkvm-approval/` by hand: `scripts/fork/sync_approval.sh
+  protoc-gen-go-grpc v1.6.1; Debian trixie, so any `golang` image, has that protoc). Never edit `third_party/blitzkvm-approval/` by hand: `scripts/fork/sync_approval.sh
   <blitzkvm checkout>` copies BlitzKVM's `approval/` module from a pushed commit, and CI compares the copy.
 - **Version.** Release builds use the latest upstream release whose changes the merge base holds (`VERSION=0.5.12`
   now), never a `-dev` or other pre-release version, which sorts below the release.
@@ -65,8 +65,10 @@ without a `Role` is open to admin API tokens (D06).
    `getFirmwareFeatures` list, and `make -C macos firmware` bundles `../kvm/bin/jetkvm_app` (`FORK_BINARY`).
 
 **Upstream sync:** FORK.md, **Procedures › Sync with upstream**. Keep upstream's side of every conflict and re-apply
-the divergence on top; add new workflows to FORK.md's workflow inventory; update **Base** and each divergence's
-upstream status.
+the divergence on top; then read all of `python3 scripts/fork/merge_losses.py <fork commit before the sync>`, since a
+line that one side moved gets lost without a compile error. Add new workflows to FORK.md's workflow inventory; update
+**Base** and each divergence's upstream status. Before the release, compare the picture with the old build's on a
+device (**Test without installing**).
 
 ### Device safety and escalation
 
