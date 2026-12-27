@@ -36,7 +36,7 @@ func TestEndpointLayoutWithTheHostLink(t *testing.T) {
 		if u.effectiveDevices != want {
 			t.Errorf("%+v: left out more than the camera and the microphone: %+v", devices, u.effectiveDevices)
 		}
-		if !u.externalFits && !(on && devices.Network) {
+		if !u.externalFits && (!on || !devices.Network) {
 			t.Errorf("%+v, external %v: the external function doesn't fit without the host link", devices, on)
 		}
 		endpoints, _, ok := u.assignEndpoints(u.layoutFunctions(u.effectiveDevices, on && u.externalFits, u.layout), true)
