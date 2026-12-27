@@ -13,7 +13,7 @@ or removes a divergence updates this file in the same pull request.
   released only in part, as 0.5.13 pre-releases.
 - **Fork created:** 2026-10-11. Last upstream sync: 2026-12-27 (`dev` to #2046; the sync before, 2026-12-04, took
   `release/0.5.11`).
-- **Latest release:** `release/0.5.12-fork.1` (see **Releases**).
+- **Latest release:** `release/0.5.12-fork.2` (see **Releases**).
 
 ## Policy
 
@@ -859,6 +859,7 @@ upstream sync cannot start running in this fork unnoticed.
 | `release/0.5.11-fork.1` | `1de15d1` (`release/0.5.11`, tagged on upstream `dev`) | `dcc9693d681d421fa3970b0f0ac9d3c1f4036b13d870c9c8b0f535c81d4530fc` | D01–D21     | Upstream sync to 0.5.11 (OS Services, wheel over HID-RPC upstream, idle sign-out, login rate limits); D15: clipboard text from OS Services stays out of the log; D20: the screen grab checks OS Services' video under its lock, no "typed" while the USB keyboard is off, overlapping secret writes keep their keys out of the logs; of `67b4268`, built as 0.5.11; 37,102,104 bytes; installed on the maintainer's device 2026-12-04, over Tailscale with the boot guard (BlitzKVM 0.5.1 bundles it) |
 | `release/0.5.11-fork.2` | `1de15d1` (`release/0.5.11`) | `02e6175537f7b54418b70161bb143502913512d70c31328938b8bd2424c51116` | D01–D21 | D10 rejects oversized capture planes without blocking. D15 updates Pion DTLS to 3.1.16. D20 corrects failed approvals on iPhones and uses a monotonic timeout for screenshots. Built from `02670622` as 0.5.11, 37,139,000 bytes. Bundled with BlitzKVM 0.5.3. |
 | `release/0.5.12-fork.1` | `efe1e8d` (`release/0.5.12` plus upstream `dev` to #2040) | `6102c17a3ea3b9cad061ee1df608764d1bb32a78e5c5241121d214dd249318a5` | D01–D21 | Upstream sync: D04 and D11 build on upstream's keyframe requests and early encode, D15 loses what upstream ships, D14 decodes the browser's microphone in Opus, D17 joins upstream's USB endpoint planner, no API token may switch approvals (D06, D20); of `247a2cd7`, built as 0.5.12; 66,156,900 bytes; installed on the maintainer's device 2026-12-27 with the boot guard (BlitzKVM 0.6.0 bundles it). At 1504×948, 90 Hz: frame start → bitstream 13.7 ms (13.8 before), CPU at rest 6–7 % app and 9 % video (8 % and 13 % before) |
+| `release/0.5.12-fork.2` | `1adb414` (`release/0.5.12` plus upstream `dev` to #2046) | `69811560aa8c317267e082888aec29e7ab34d6faebc80c118fb2f4a3003e520c` | D01–D21 | Upstream sync (self-signed HTTPS before the first time sync, #2046) and D15: Go 1.26.12, `x/net` 0.64.0 and `sftp` 1.13.13 fix seven known vulnerabilities the app reached; of `51c0bc9b`, built as 0.5.12; 66,185,724 bytes; installed on the maintainer's device 2026-12-27 with the boot guard (BlitzKVM 0.6.2 bundles it). Frame start → bitstream 13.7 ms at 1504×948, 90 Hz, as before |
 
 Fork releases are tagged `release/<upstream version>-fork.<n>`, for example `release/0.5.10-fork.1`, where
 `<upstream version>` is the latest upstream release whose changes the merge base holds (upstream released 0.5.10
