@@ -922,6 +922,10 @@ copy files with `ssh ... "cat > file" < file`.
    - Tests: upstream's root package tests run on x86 in `build.yml` since 0.5.11.
 
    Learned in the 0.5.12 sync:
+   - Lost lines: keeping one side of a conflict drops what the other side moved elsewhere, and it still compiles. The
+     encoder ran with a bitrate of 0 that way until someone looked at the picture. After resolving, read
+     `python3 scripts/fork/merge_losses.py <fork commit before the sync>` in full, and compare the picture and
+     `JETKVM_TIMING=1`'s frame sizes with the old build's on a device before releasing.
    - RPC: a new method of the fork gets a role on purpose (`Role` in `rpcHandlers`). Without one, an admin API token,
      and so an AI agent, may call it.
    - Modules: a `replace` in upstream's `go.mod` applies to the fork's code too, also in `third_party/`.

@@ -374,6 +374,9 @@ static void venc_set_rc_attr(VENC_CHN_ATTR_S *stAttr, bool hevc, RK_U32 bitrate,
 
     if (hevc) {
         stAttr->stRcAttr.enRcMode = VENC_RC_MODE_H265VBR;
+        stAttr->stRcAttr.stH265Vbr.u32BitRate = bitrate;
+        stAttr->stRcAttr.stH265Vbr.u32MaxBitRate = max_bitrate;
+        stAttr->stRcAttr.stH265Vbr.u32MinBitRate = min_bitrate;
         stAttr->stRcAttr.stH265Vbr.u32Gop = gop;
         stAttr->stRcAttr.stH265Vbr.u32StatTime = 2;
         stAttr->stRcAttr.stH265Vbr.u32SrcFrameRateNum = fps;
@@ -382,6 +385,9 @@ static void venc_set_rc_attr(VENC_CHN_ATTR_S *stAttr, bool hevc, RK_U32 bitrate,
         stAttr->stRcAttr.stH265Vbr.fr32DstFrameRateDen = 1;
     } else {
         stAttr->stRcAttr.enRcMode = VENC_RC_MODE_H264VBR;
+        stAttr->stRcAttr.stH264Vbr.u32BitRate = bitrate;
+        stAttr->stRcAttr.stH264Vbr.u32MaxBitRate = max_bitrate;
+        stAttr->stRcAttr.stH264Vbr.u32MinBitRate = min_bitrate;
         stAttr->stRcAttr.stH264Vbr.u32Gop = gop;
         stAttr->stRcAttr.stH264Vbr.u32StatTime = 2;
         stAttr->stRcAttr.stH264Vbr.u32SrcFrameRateNum = fps;
