@@ -519,7 +519,7 @@ It skips HTML comments and fenced code blocks.
     lease's, Tailscale's and NetBird's, and those in Settings › Password and HTTPS; any other gets a 421. The fork had
     let every `.lan`, `.home` or `.internal` name through, and those of an uploaded certificate), the
     `SameSite=Strict` cookie, RPC parameters and the MQTT password (#1841), cloud registration (#1885), Pion DTLS
-    3.1.16 (#1952).
+    3.1.16 (#1949).
 - **Why:** the device holds a keyboard, a mouse and a screen of the host: whoever drives a session controls that
   computer, and the device has to stay up to be of use.
 - **Remove when:** each item when upstream ships an equivalent.
@@ -573,7 +573,6 @@ It skips HTML comments and fenced code blocks.
   - `webrtc.go`
   - `main.go`
   - `go.mod`
-  - `go.sum`
   - `.github/workflows/fork-checks.yml`
   - `internal/usbgadget/layout.go`
 - **What:** an opt-in USB network link to the computer that a client uses to reach the computer's SSH server; BlitzKVM
@@ -715,7 +714,6 @@ It skips HTML comments and fenced code blocks.
   - `web.go`
   - `main.go`
   - `go.mod`
-  - `go.sum`
   - `Dockerfile.build`
   - `scripts/build_utils.sh`
   - `.github/workflows/fork-checks.yml`
