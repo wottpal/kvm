@@ -8,10 +8,10 @@ or removes a divergence updates this file in the same pull request.
 ## Base
 
 - **Upstream:** [jetkvm/kvm](https://github.com/jetkvm/kvm), branch `dev`
-- **Merge base:** `efe1e8d189d4fbd6a220e66ff0126c1eafc98c74`, upstream `dev` at "fix(config): keep the settings when the app
-  stops during a save" (#2040), 2026-12-27: `release/0.5.12` and the 100 `dev` commits after it, which upstream has
+- **Merge base:** `1adb4148da674f3c00115c3025b754e54fcbcbf9`, upstream `dev` at "fix(https): create the self-signed
+  certificate before the first time sync" (#2046), 2026-12-27: `release/0.5.12` and the 101 `dev` commits after it, which upstream has
   released only in part, as 0.5.13 pre-releases.
-- **Fork created:** 2026-10-11. Last upstream sync: 2026-12-27 (`dev` to #2040; the sync before, 2026-12-04, took
+- **Fork created:** 2026-10-11. Last upstream sync: 2026-12-27 (`dev` to #2046; the sync before, 2026-12-04, took
   `release/0.5.11`).
 - **Latest release:** `release/0.5.12-fork.1` (see **Releases**).
 
@@ -501,7 +501,7 @@ It skips HTML comments and fenced code blocks.
     parallel handshakes with new names ended the app) and could mint two CAs; the store's lock now covers it. After 32
     certificates, a new name a client chose gets the default domain's certificate instead of a new one on disk; the
     default domain, the address the connection reached and the device's own host name, FQDN and mDNS name are always
-    minted.
+    minted, and so is the replacement of an expired certificate (#2046).
   - **HID-RPC:** the keypress, keyboard, mouse, macro and macro-state reports check their length (a short one
     panicked, and a panic in a HID queue ends the app); the macro's length check is computed in 64 bits: with the
     device's 32-bit `int`, a step count of 954437177 passed it for a one-byte body and the parser panicked

@@ -33,6 +33,10 @@ type SelfSigner struct {
 	DefaultOrg    string
 	DefaultOU     string
 
+	// EarliestIssue is the earliest start of a certificate's validity: the
+	// app's build time, for a clock that is still behind it.
+	EarliestIssue time.Time
+
 	// LocalNames, if set, returns the device's own names (host name, FQDN):
 	// they are minted even past maxSelfSignedHosts (D15).
 	LocalNames func() []string
@@ -73,9 +77,26 @@ func (s *SelfSigner) createSelfSignedCert(hostname string, capped bool) *tls.Cer
 	return s.createSelfSignedCertLocked(hostname, capped)
 }
 
+// expired reports whether cert is one this signer's CA issued and that is past
+// its validity. The CA itself never counts: browsers trust it.
+func (s *SelfSigner) expired(cert *tls.Certificate) bool {
+	leaf := cert.Leaf
+	if leaf == nil {
+		var err error
+		if leaf, err = x509.ParseCertificate(cert.Certificate[0]); err != nil {
+			return false
+		}
+	}
+	return !leaf.IsCA && leaf.Issuer.CommonName == s.caInfo.CommonName && time.Now().After(leaf.NotAfter)
+}
+
 func (s *SelfSigner) createSelfSignedCertLocked(hostname string, capped bool) *tls.Certificate {
-	if tlsCert := s.store.certificates[hostname]; tlsCert != nil {
-		return tlsCert
+	stored := s.store.certificates[hostname]
+	if stored != nil && !s.expired(stored) {
+		return stored
+	}
+	if stored != nil {
+		capped = false // renewing a stored name adds none (D15)
 	}
 
 	// check if hostname is the CA magic name
@@ -105,6 +126,9 @@ func (s *SelfSigner) createSelfSignedCertLocked(hostname string, capped bool) *t
 	}
 
 	notBefore := time.Now()
+	if notBefore.Before(s.EarliestIssue) {
+		notBefore = s.EarliestIssue
+	}
 	notAfter := notBefore.AddDate(1, 0, 0)
 
 	serialNumber, err := generateSerialNumber()
@@ -238,11 +262,6 @@ func (s *SelfSigner) hostnameFor(info *tls.ClientHelloInfo) (name string, capped
 	return h, capped
 }
 
-func (s *SelfSigner) HasCertificate(info *tls.ClientHelloInfo) bool {
-	hostname, _ := s.hostnameFor(info)
-	return s.store.GetCertificate(hostname) != nil
-}
-
 // GetCertificate returns the certificate for the given hostname
 // returns nil if the certificate is not found
 func (s *SelfSigner) GetCertificate(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -250,6 +269,5 @@ func (s *SelfSigner) GetCertificate(info *tls.ClientHelloInfo) (*tls.Certificate
 
 	s.log.Info().Str("hostname", hostname).Strs("supported_protos", info.SupportedProtos).Msg("TLS handshake")
 
-	cert := s.createSelfSignedCert(hostname, capped)
-	return cert, nil
+	return s.createSelfSignedCert(hostname, capped), nil
 }
