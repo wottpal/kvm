@@ -163,16 +163,18 @@ func TestNegotiateAudioCodecPrefersOpus(t *testing.T) {
 	tests := []struct {
 		name  string
 		offer string
+		opus  bool
 		want  string
 	}{
-		{"opus first", "a=rtpmap:111 opus/48000/2\r\na=rtpmap:9 G722/8000\r\na=rtpmap:0 PCMU/8000\r\n", webrtc.MimeTypeOpus},
-		{"g722 without opus", "a=rtpmap:9 G722/8000\r\na=rtpmap:0 PCMU/8000\r\n", webrtc.MimeTypeG722},
-		{"pcmu only", "a=rtpmap:0 PCMU/8000\r\n", webrtc.MimeTypePCMU},
-		{"no audio", "a=rtpmap:96 H264/90000\r\n", ""},
+		{"opus first", "a=rtpmap:111 opus/48000/2\r\na=rtpmap:9 G722/8000\r\na=rtpmap:0 PCMU/8000\r\n", true, webrtc.MimeTypeOpus},
+		{"build without opus", "a=rtpmap:111 opus/48000/2\r\na=rtpmap:9 G722/8000\r\na=rtpmap:0 PCMU/8000\r\n", false, webrtc.MimeTypeG722},
+		{"g722 without opus", "a=rtpmap:9 G722/8000\r\na=rtpmap:0 PCMU/8000\r\n", true, webrtc.MimeTypeG722},
+		{"pcmu only", "a=rtpmap:0 PCMU/8000\r\n", true, webrtc.MimeTypePCMU},
+		{"no audio", "a=rtpmap:96 H264/90000\r\n", true, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := negotiateAudioCodec(tt.offer)
+			got := negotiateAudioCodec(tt.offer, tt.opus)
 			if got.MimeType != tt.want {
 				t.Fatalf("codec = %q, want %q", got.MimeType, tt.want)
 			}
@@ -188,6 +190,10 @@ func TestNegotiateAudioCodecPrefersOpus(t *testing.T) {
 // offer that is Opus both ways (D14), which the microphone decodes, and an
 // offer without it keeps upstream's codecs.
 func TestAnswerCarriesOpusForSpeakerAndMicrophone(t *testing.T) {
+	// As in the JetKVM's build; the one that runs this test has no Opus.
+	built := decodableAudioCodecs
+	t.Cleanup(func() { decodableAudioCodecs = built })
+	decodableAudioCodecs = audioCodecs(true)
 	for _, tt := range []struct {
 		name string
 		opus bool

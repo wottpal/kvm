@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jetkvm/kvm/internal/audio"
 	"github.com/jetkvm/kvm/internal/diagnostics"
 	"github.com/jetkvm/kvm/internal/hidrpc"
 	"github.com/jetkvm/kvm/internal/logging"
@@ -298,11 +299,11 @@ var opusAudioCodec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, Cl
 // negotiateAudioCodec returns the audio codec to send, or an empty MimeType
 // if the offer advertises no supported audio codec. Opus (48 kHz stereo,
 // D14) comes first: full-band stereo at about the bitrate G.722 needs for
-// one 16 kHz channel.
-func negotiateAudioCodec(offerSDP string) webrtc.RTPCodecCapability {
+// one 16 kHz channel. Only a build with an Opus encoder offers it (D22).
+func negotiateAudioCodec(offerSDP string, opus bool) webrtc.RTPCodecCapability {
 	upper := strings.ToUpper(offerSDP)
 	switch {
-	case strings.Contains(upper, "OPUS/48000/2"):
+	case opus && strings.Contains(upper, "OPUS/48000/2"):
 		return opusAudioCodec
 	case strings.Contains(upper, "G722/8000"):
 		return webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeG722, ClockRate: 8000}
@@ -316,7 +317,7 @@ func negotiateAudioCodec(offerSDP string) webrtc.RTPCodecCapability {
 // codec we support. No-op otherwise; the SDP answer just leaves the audio
 // m-line inactive. The track carries samples only while audio is enabled.
 func (s *Session) attachAudioTrack(offerSDP string) error {
-	codec := negotiateAudioCodec(offerSDP)
+	codec := negotiateAudioCodec(offerSDP, audio.HasOpus)
 	if codec.MimeType == "" {
 		webrtcLogger.Warn().Msg("browser offer has no supported audio codec; audio disabled")
 		return nil
@@ -348,11 +349,20 @@ var dtlsCipherSuites = []dtls.CipherSuiteID{
 
 // decodableAudioCodecs are what the device decodes from the browser's
 // microphone and encodes for its speaker: one media line carries both, so the
-// answer's first codec is the browser's choice for both. Opus first (D14).
-var decodableAudioCodecs = []webrtc.RTPCodecParameters{
-	{RTPCodecCapability: opusAudioCodec, PayloadType: 111},
-	{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeG722, ClockRate: 8000}, PayloadType: 9},
-	{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMU, ClockRate: 8000}, PayloadType: 0},
+// answer's first codec is the browser's choice for both. Opus first (D14),
+// where the build has it (D22).
+var decodableAudioCodecs = audioCodecs(audio.HasOpus)
+
+func audioCodecs(opus bool) []webrtc.RTPCodecParameters {
+	codecs := []webrtc.RTPCodecParameters{
+		{RTPCodecCapability: opusAudioCodec, PayloadType: 111},
+		{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeG722, ClockRate: 8000}, PayloadType: 9},
+		{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMU, ClockRate: 8000}, PayloadType: 0},
+	}
+	if !opus {
+		return codecs[1:]
+	}
+	return codecs
 }
 
 func preferDecodableAudioCodecs(pc *webrtc.PeerConnection) {

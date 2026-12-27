@@ -107,6 +107,7 @@ It skips HTML comments and fenced code blocks.
 - **Upstream:** partly shipped after 0.5.12 (#2011, #2013): PLI and FIR get a keyframe
 - **Files:**
   - `jsonrpc.go`
+  - `fork_encoder_rpc.go`
   - `internal/native/cgo/ctrl.c`
   - `internal/native/cgo/ctrl.h`
   - `internal/native/cgo/video.c`
@@ -165,6 +166,7 @@ It skips HTML comments and fenced code blocks.
 - **Files:**
   - `cloud.go`
   - `jsonrpc.go`
+  - `fork_encoder_rpc.go`
   - `native.go`
   - `internal/native/cgo/ctrl.c`
   - `internal/native/cgo/ctrl.h`
@@ -356,6 +358,8 @@ It skips HTML comments and fenced code blocks.
   feature list: fork-only
 - **Files:**
   - `jsonrpc.go`
+  - `fork_features.go`
+  - `fork_features_test.go`
 - **What:** the `getFirmwareFeatures` RPC lists the fork's protocol additions, so a client uses them only where they
   exist; `hidrpcWheel` says that HID-RPC message 0x04 (wheel step: vertical, then horizontal, one signed byte each)
   goes to the pointer's queue and the wheel report.
@@ -375,6 +379,7 @@ It skips HTML comments and fenced code blocks.
 - **Upstream:** not proposed
 - **Files:**
   - `jsonrpc.go`
+  - `fork_encoder_rpc.go`
   - `internal/native/cgo/ctrl.c`
   - `internal/native/cgo/ctrl.h`
   - `internal/native/cgo/video.c`
@@ -798,10 +803,10 @@ It skips HTML comments and fenced code blocks.
 - **Upstream:** fork-only
 - **Files:**
   - `main.go`
-  - `jsonrpc.go`
+  - `fork_features.go`
 - **What:** a fork build never updates itself, whatever the Auto Update setting says.
   - The auto-update loop ends at start-up and logs `auto-update off: fork builds update only by hand (FORK.md D21)`.
-    The loop is upstream's; only its first lines are the fork's (`forkAutoUpdate` in `jsonrpc.go`).
+    The loop is upstream's; only its first lines are the fork's (`forkAutoUpdate` in `fork_features.go`).
   - Updates someone asks for still run: the web UI's update page (`tryUpdate`, `tryUpdateComponents`) and MQTT's
     install command. Checking for updates (`getUpdateStatus`, MQTT's update entity) is unchanged.
   - The setting keeps its saved value: the web UI still shows and saves it (the fork doesn't change the UI), and stock
@@ -816,6 +821,38 @@ It skips HTML comments and fenced code blocks.
   upstream release over the fork: upstream's 0.5.10 (published 2026-11-02) replaced `release/0.5.9-fork.11` on the
   maintainer's device the day it was installed, and BlitzKVM lost the fork's video tuning, audio and approvals until
   someone reinstalled it. Upstream's changes reach the fork through an upstream sync instead.
+- **Remove when:** never (fork-only).
+
+### D22 — Ready for other hardware
+
+- **Since:** 2026-12-28
+- **Kind:** refactor
+- **Upstream:** fork-only
+- **Files:**
+  - `PORTING.md`
+  - `fork_encoder_rpc.go`
+  - `fork_features.go`
+  - `fork_features_test.go`
+  - `jsonrpc.go`
+  - `webrtc.go`
+  - `webrtc_test.go`
+  - `internal/audio/opus_cgo.go`
+  - `internal/audio/opus_stub.go`
+  - `internal/native/encoder_control_arm.go`
+  - `internal/native/encoder_control_other.go`
+  - `internal/native/encoder_params_test.go`
+  - `.github/workflows/fork-checks.yml`
+- **What:** groundwork for running on KVM hardware other than the JetKVM, which stays the only supported device. A
+  JetKVM behaves exactly as before.
+  - [PORTING.md](PORTING.md) is the contract a port has to meet and what is known about the NanoKVM Pro.
+  - `getFirmwareFeatures` is a table (`fork_features.go`) and lists what the build can do: a build without the encoder
+    backend (`HasEncoderControl`) leaves out `refreshRegions` and `framePacing`, one without libopus (`HasOpus`)
+    `opusAudio`, and negotiates G.722 instead of Opus. The JetKVM's build has both.
+  - The fork's RPC methods moved, unchanged, out of `jsonrpc.go`, which upstream changes often, into
+    `fork_encoder_rpc.go` and `fork_features.go`; the rows in `rpcHandlers` stay.
+  - `fork-checks` builds, vets and tests the app on linux/arm64, the NanoKVM Pro's architecture.
+- **Why:** a client must be able to trust the feature list on any board, and the fork should not have to be untangled
+  from one board later.
 - **Remove when:** never (fork-only).
 
 ## Repository settings

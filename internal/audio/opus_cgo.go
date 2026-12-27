@@ -26,6 +26,10 @@ import (
 	"unsafe"
 )
 
+// HasOpus says whether this build encodes and decodes Opus: only the ARM
+// build links libopus. Without it, sound uses upstream's codecs (D22).
+const HasOpus = true
+
 // OpusEncoder encodes 48 kHz stereo 16-bit PCM frames (D14). Restricted low
 // delay: CELT only, 5 ms of look-ahead instead of 26.5, and a remote
 // computer's sound is mostly music and system sounds rather than speech.

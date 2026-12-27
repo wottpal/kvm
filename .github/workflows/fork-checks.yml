@@ -43,6 +43,21 @@ jobs:
           CGO_ENABLED: "0"
         run: go vet github.com/wottpal/blitzkvm/approval/...
 
+  tests-arm64:
+    # D22: the app without the JetKVM's hardware backend, on the architecture
+    # of the next board (PORTING.md).
+    name: Build and test on linux/arm64
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.12"
+      - name: Create the embedded web UI's directory
+        run: mkdir -p static && touch static/.gitkeep
+      - run: go vet ./...
+      - run: go test ./...
+
   vendored-approval:
     # D20: third_party/blitzkvm-approval must be BlitzKVM's approval module at
     # the commit its SOURCE names, unchanged.

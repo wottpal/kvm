@@ -5,7 +5,7 @@
 
 This is the BlitzKVM firmware: JetKVM's device app with an encoder tuned for desktop content, Opus audio, the control
 API the [BlitzKVM](https://github.com/wottpal/blitzkvm) app uses, a USB host link and an approval broker. `AGENTS.md`
-links to this file. [FORK.md](FORK.md) is the source of truth for every divergence from upstream `dev` (D01–D21), the
+links to this file. [FORK.md](FORK.md) is the source of truth for every divergence from upstream `dev` (D01–D22), the
 merge base, the releases and the procedures: read the sections of the divergences you touch before changing code.
 Upstream's README starts after this guide; its build and development notes ([DEVELOPMENT.md](DEVELOPMENT.md)) apply
 unless FORK.md says otherwise.
@@ -19,6 +19,11 @@ unless FORK.md says otherwise.
 - **Stay in the firmware's lanes.** Never change the web UI (`ui/`) or the device's persisted configuration (the
   `Config` keys in `config.go`). The update mechanism changes only as D21 says: a fork build never updates itself.
   The fork's own state lives in flag files and `/userdata/jetkvm/approvals/`, which stock firmware ignores.
+- **One device, ready for more.** The JetKVM is the only supported hardware. When you add code that depends on the
+  board (paths, video, USB endpoints, the display), keep it in a file of its own behind an existing interface or a
+  build tag, and don't rewrite upstream's code to make room for another board. A feature that needs hardware support
+  says so in `firmwareFeatures` (`fork_features.go`). [PORTING.md](PORTING.md) has the contract for a port and what is
+  known about the NanoKVM Pro: read it before any work on another device, and update it with what a real device shows.
 - **Upstream is read-only.** Work on this fork's `dev`. Propose nothing to jetkvm/kvm without the maintainer's
   go-ahead; the `upstream` remote's push URL is `DISABLED`. Upstream syncs land as merge commits: squashing one loses
   the merge base the audit diffs against.
@@ -45,6 +50,7 @@ so the build image is built locally from `Dockerfile.build` (Go 1.26.12); rebuil
 | Web UI, embedded by `go:embed` | `nvm use "$(cat ui/.nvmrc)" && make frontend` (Node 22)                                                       |
 | Release binary                | `make build_release VERSION=0.5.12 DOCKER_BUILD_TAG=jetkvm-buildkit:go1.26.12` → `bin/jetkvm_app`            |
 | Vet and test, as CI's `build` | `docker run --rm --privileged --platform linux/amd64 --entrypoint sh -v "$PWD":/src -w /src -e GOFLAGS=-buildvcs=false jetkvm-buildkit:go1.26.12 -c 'go vet ./... && go test ./...'` |
+| arm64 tests, as `fork-checks` | `docker run --rm --privileged -v "$PWD":/src -w /src -e GOTOOLCHAIN=go1.26.12 -e GOFLAGS=-buildvcs=false golang:1.27 sh -c 'go vet ./... && go test ./...'` (the app without the JetKVM's hardware backend, D22) |
 | 32-bit tests, as `fork-checks` | the same container with `GOARCH=386 CGO_ENABLED=0 go test ./internal/hidrpc/ ./internal/webguard/ ./internal/websecure/ ./internal/native/refresh/ ./internal/hostlink/` |
 | Known vulnerabilities         | `docker run --rm -v "$PWD":/src:ro -w /src -e GOTOOLCHAIN=go1.26.12 -e GOFLAGS=-buildvcs=false golang:1.27 sh -c 'GOTOOLCHAIN=go1.27.5 go install golang.org/x/vuln/cmd/govulncheck@v1.11.0 && govulncheck ./cmd/...'` |
 | Divergence audit              | `git fetch upstream dev && python3 scripts/fork/audit_divergence.py` (`--staged` checks the index before a commit) |
