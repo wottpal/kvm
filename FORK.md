@@ -485,6 +485,10 @@ It skips HTML comments and fenced code blocks.
   - `internal/websecure/selfsign_test.go`
   - `internal/websecure/store.go`
   - `pkg/nmlite/hostname.go`
+  - `go.mod`
+  - `go.sum`
+  - `Dockerfile.build`
+  - `.github/workflows/build.yml`
   - `.github/workflows/fork-checks.yml`
 - **What:** a client can no longer crash the app or fill the device's storage with malformed input, guess the password
   in parallel, or find keystrokes in a log.
@@ -513,6 +517,12 @@ It skips HTML comments and fenced code blocks.
     last window size the client sent), and ends when developer mode is turned off. This narrows what a session starts
     by default; it is not an access boundary, since a session can turn developer mode on.
   - **Native logs:** messages are formatted with `snprintf`, truncated at the 1 KiB buffer instead of overflowing it.
+  - **Known vulnerabilities:** builds use Go 1.26.12 (upstream 1.26.10), `golang.org/x/net` 0.64.0 and
+    `github.com/pkg/sftp` 1.13.13 (upstream 0.60.0 and 1.13.9). `govulncheck` found seven vulnerabilities that the
+    app's code reaches with upstream's versions (GO-2026-6859, 7037, 7039, 7049, 7051, 7052, 7077), some of them in
+    the web server before any login. `golang.org/x/crypto` stays at upstream's 0.57.0 (a `replace`): from 0.60.0 on,
+    which `x/net` asks for, NetBird's code panics as the app starts. The fork raises a dependency only for such a finding; everything else stays at
+    upstream's version. Remove when upstream has these versions or later.
   - **Now upstream's** (the fork's versions, `internal/redact` and most of `internal/webguard`, were removed on
     2026-12-27): requests and WebSockets from other origins (#1886; it compares `Origin` with `Host` only, so an HTTPS
     proxy must pass the browser's `Host` on), names the device answers to without a password (#1934: its own, its DHCP
@@ -878,8 +888,8 @@ nvm use "$(cat ui/.nvmrc)" && make frontend                      # Node 22, embe
 make build_release VERSION=0.5.12                                # bin/jetkvm_app, ARM uClibc
 ```
 
-`ghcr.io/jetkvm/buildkit` refuses anonymous pulls, so the image is built locally from `Dockerfile.build` (Go 1.26.10
-since the 0.5.10 sync; rebuild it when that line changes); pass its tag as `DOCKER_BUILD_TAG` if it differs. After a change to `internal/native/proto/native.proto`, regenerate the Go code
+`ghcr.io/jetkvm/buildkit` refuses anonymous pulls, so the image is built locally from `Dockerfile.build` (Go 1.26.12,
+D15; rebuild it when that line changes); pass its tag as `DOCKER_BUILD_TAG` if it differs. After a change to `internal/native/proto/native.proto`, regenerate the Go code
 with `scripts/generate_proto.sh`, using the generator versions named in the generated files' headers (protoc 3.21.12,
 protoc-gen-go v1.36.11, protoc-gen-go-grpc v1.6.1).
 

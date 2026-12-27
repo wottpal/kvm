@@ -36,16 +36,17 @@ Don't: edit `ui/src/…`, add a config key, `git push --tags` (it pushes every l
 ### Playbook
 
 From the repository root on Apple silicon with Docker or OrbStack. `ghcr.io/jetkvm/buildkit` refuses anonymous pulls,
-so the build image is built locally from `Dockerfile.build` (Go 1.26.10); rebuild it when that file changes.
+so the build image is built locally from `Dockerfile.build` (Go 1.26.12); rebuild it when that file changes.
 
 | Task                          | Command                                                                                                       |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | Set up a clone                | FORK.md, **Procedures › Set up a clone** (adds `upstream` without tags and with pushing disabled)             |
-| Build image                   | `DOCKER_BUILD_TAG=jetkvm-buildkit:go1.26.10 bash -c 'source scripts/build_utils.sh && build_docker_image'`    |
+| Build image                   | `DOCKER_BUILD_TAG=jetkvm-buildkit:go1.26.12 bash -c 'source scripts/build_utils.sh && build_docker_image'`    |
 | Web UI, embedded by `go:embed` | `nvm use "$(cat ui/.nvmrc)" && make frontend` (Node 22)                                                       |
-| Release binary                | `make build_release VERSION=0.5.12 DOCKER_BUILD_TAG=jetkvm-buildkit:go1.26.10` → `bin/jetkvm_app`            |
-| Vet and test, as CI's `build` | `docker run --rm --privileged --platform linux/amd64 --entrypoint sh -v "$PWD":/src -w /src -e GOFLAGS=-buildvcs=false jetkvm-buildkit:go1.26.10 -c 'go vet ./... && go test ./...'` |
+| Release binary                | `make build_release VERSION=0.5.12 DOCKER_BUILD_TAG=jetkvm-buildkit:go1.26.12` → `bin/jetkvm_app`            |
+| Vet and test, as CI's `build` | `docker run --rm --privileged --platform linux/amd64 --entrypoint sh -v "$PWD":/src -w /src -e GOFLAGS=-buildvcs=false jetkvm-buildkit:go1.26.12 -c 'go vet ./... && go test ./...'` |
 | 32-bit tests, as `fork-checks` | the same container with `GOARCH=386 CGO_ENABLED=0 go test ./internal/hidrpc/ ./internal/webguard/ ./internal/websecure/ ./internal/native/refresh/ ./internal/hostlink/` |
+| Known vulnerabilities         | `docker run --rm -v "$PWD":/src:ro -w /src -e GOTOOLCHAIN=go1.26.12 -e GOFLAGS=-buildvcs=false golang:1.27 sh -c 'GOTOOLCHAIN=go1.27.5 go install golang.org/x/vuln/cmd/govulncheck@v1.11.0 && govulncheck ./cmd/...'` |
 | Divergence audit              | `git fetch upstream dev && python3 scripts/fork/audit_divergence.py` (`--staged` checks the index before a commit) |
 
 The container runs as root, where the WireGuard and Tailscale tests want their own network namespace: add
@@ -56,7 +57,8 @@ without a `Role` is open to admin API tokens (D06).
 
 **Release** (see FORK.md, **Releases**):
 
-1. Push the change to `dev` and wait for CI (`build`, `lint`, `fork-checks`) to pass.
+1. Scan for known vulnerabilities (playbook) and fix what the app reaches (D15). Push the change to `dev` and wait for
+   CI (`build`, `lint`, `fork-checks`) to pass.
 2. Build the release binary from that clean commit: the binary embeds the commit it was built from.
 3. Tag the commit `release/<upstream version>-fork.<n>` and push only that tag: `git push origin <tag>`.
 4. Record the release in FORK.md (**Latest release**, a **Releases** row with the binary's SHA-256, size and
