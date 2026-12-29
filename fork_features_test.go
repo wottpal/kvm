@@ -13,7 +13,7 @@ import (
 // approval broker counts once it is ready (D20).
 func TestFirmwareFeatures(t *testing.T) {
 	all := []string{"hidrpcWheel", "refreshRegions", "opusAudio", "browserAccess", "hostLink", "framePacing", "stunServers",
-		"noAutoUpdate", "approvals"}
+		"noAutoUpdate", "tokenProof", "approvals"}
 	var names []string
 	for _, feature := range firmwareFeatures {
 		names = append(names, feature.name)

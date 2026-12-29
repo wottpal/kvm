@@ -5,7 +5,7 @@
 
 This is the BlitzKVM firmware: JetKVM's device app with an encoder tuned for desktop content, Opus audio, the control
 API the [BlitzKVM](https://github.com/wottpal/blitzkvm) app uses, a USB host link and an approval broker. `AGENTS.md`
-links to this file. [FORK.md](FORK.md) is the source of truth for every divergence from upstream `dev` (D01–D23), the
+links to this file. [FORK.md](FORK.md) is the source of truth for every divergence from upstream `dev` (D01–D24), the
 merge base, the releases and the procedures: read the sections of the divergences you touch before changing code.
 Upstream's README starts after this guide; its build and development notes ([DEVELOPMENT.md](DEVELOPMENT.md)) apply
 unless FORK.md says otherwise.

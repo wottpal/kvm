@@ -910,6 +910,29 @@ It skips HTML comments and fenced code blocks.
   re-plugs; an Admin token can force one with `setEDID` and the current EDID).
 - **Remove when:** each item when upstream ships an equivalent.
 
+### D24 — Proof before the token
+
+- **Since:** 2026-12-29
+- **Kind:** feature
+- **Upstream:** not proposed
+- **Files:**
+  - `api_proof.go`
+  - `api_proof_test.go`
+  - `fork_features.go`
+  - `fork_features_test.go`
+  - `web.go`
+  - `API.md`
+- **What:** `POST /api/proof` takes the ID of an API token and a nonce of 32 bytes, and answers with an HMAC-SHA256
+  under the token's hash, which the device stores anyway. A client compares it and sends the token only then.
+  `getFirmwareFeatures` lists it as `tokenProof`. It needs no login, answers only for a token that works (401 and 403
+  as the API does), and doesn't count as a use of the token.
+- **Why:** BlitzKVM's agent bridge falls back from the tailnet to the LAN address. On another network, that private
+  address belongs to someone else's device, which plain HTTP would hand the token.
+- **Limits:** someone who relays the traffic to the real device on the same network still gets the token, as with
+  every plain HTTP call. The hash is no credential: knowing it (from the configuration file) lets a device pose as
+  this one, not use the API.
+- **Remove when:** upstream ships an equivalent, or serves HTTPS with a certificate clients can pin by default.
+
 ## Repository settings
 
 Settings that live in GitHub rather than in files:

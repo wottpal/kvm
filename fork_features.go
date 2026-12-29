@@ -37,6 +37,8 @@ var firmwareFeatures = []firmwareFeature{
 	{"stunServers", always},
 	// The build never updates itself (D21).
 	{"noAutoUpdate", func() bool { return !forkAutoUpdate }},
+	// POST /api/proof (D24).
+	{"tokenProof", always},
 	// The approval broker is ready (D20).
 	{"approvals", approvalsReady.Load},
 }

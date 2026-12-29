@@ -9,6 +9,7 @@ switch the power, mount disk images, and change settings.
 | `POST /api/rpc` | Call the methods of the web UI from your own code. |
 | `GET /api/screenshot` | Get the screen of the connected computer as a JPEG image. |
 | `POST /api/mcp` | Connect an AI agent through the Model Context Protocol (MCP). |
+| `POST /api/proof` | Make sure that you talk to the correct JetKVM, before you send the token. |
 
 All endpoints use the same tokens, roles, and rules.
 
@@ -211,6 +212,38 @@ To install an operating system or to change the BIOS settings:
 - **Select the correct network card.** With the USB link of BlitzKVM on, the
   computer has a second network card with the MAC address `02:4a:4b:00:00:02`
   (`cdc_ncm` on Linux). It has no DHCP server and no internet access.
+
+## Check the JetKVM before you send the token
+
+With `http://`, a client cannot know that the device at an address is your
+JetKVM. On a different network, a different device can have the same address,
+and it would get your token. `/api/proof` prevents this. The JetKVM proves that
+it knows the token, and the token does not leave your computer.
+
+Send the ID of the token (`createApiToken` returns it as `id`) and 32 random
+bytes in hexadecimal digits. Use new random bytes for each request:
+
+```sh
+curl http://jetkvm.local/api/proof \
+  -d '{"token":"0123456789abcdef","nonce":"<64 hexadecimal digits>"}'
+```
+
+The response is `{"proof":"<64 hexadecimal digits>"}`. The proof is an
+HMAC-SHA256:
+
+- The key is the SHA-256 hash of the token (32 bytes).
+- The message is the line `jetkvm-token-proof-v1`, the line with the ID of the
+  token, and then the 32 random bytes. Each line ends with `\n`.
+
+Calculate the same HMAC and compare. If the result is different, do not send the
+token. The call needs no `Authorization` header. It returns 401 for a token that
+does not exist or that expired, and 403 while API access is off. Firmware without
+this endpoint returns 404; `tokenProof` in the list from `getFirmwareFeatures`
+shows that the firmware has it.
+
+The proof does not protect against an attacker who forwards the traffic between
+you and your JetKVM on the same network. Use the Tailscale address or HTTPS on a
+network that you do not trust.
 
 ## Roles
 

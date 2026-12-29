@@ -202,6 +202,7 @@ func setupRouter() *gin.Engine {
 	r.POST("/api/rpc", handleAPIRPC)
 	r.GET("/api/screenshot", handleAPIScreenshot)
 	r.POST("/api/mcp", handleAPIMCP)
+	r.POST("/api/proof", handleAPIProof) // D24
 
 	// Developer mode protected routes
 	developerModeRouter := r.Group("/developer/")
