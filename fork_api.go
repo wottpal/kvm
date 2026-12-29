@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jetkvm/kvm/internal/hidrpc"
 	"github.com/jetkvm/kvm/internal/keyboard"
 	"github.com/jetkvm/kvm/internal/usbgadget"
 )
@@ -178,6 +179,17 @@ func mcpPressForSeconds(ctx context.Context, token *APIToken, combo string, step
 		return nil, err
 	}
 	return mcpAfterAction(fmt.Sprintf("Pressed %s for %v second(s): %s", combo, seconds, presses))
+}
+
+// mcpExecuteMacro types for a caller that waits: when it leaves, the typing
+// stops, so that nothing it sends next lands in between.
+func mcpExecuteMacro(ctx context.Context, token *APIToken, macro []hidrpc.KeyboardMacroStep) error {
+	run, err := registerTokenKeyboardMacro(token)
+	if err != nil {
+		return err
+	}
+	defer context.AfterFunc(ctx, run.cancel)()
+	return run.execute(nil, macro)
 }
 
 // usbConfigured tells whether the computer has set up the JetKVM's USB

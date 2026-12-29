@@ -892,6 +892,8 @@ It skips HTML comments and fenced code blocks.
     characters of `type_text` ran on in front of it (`hidrpc.go`). What stops still sends a last release, as
     upstream does, so no key stays down after a lost report; a key that a person pressed over VNC or JSON-RPC in that
     fifth of a second goes with it.
+  - `type_text`, `paste_text` and `press_key` with `repeat` stop when the client closes the request, as `press_key` with
+    `seconds` does. Upstream typed on to the end, up to 2000 characters, into whatever the agent did next.
   - An MCP tool refuses arguments it doesn't have, by name and before it sends input (`{"key": "down"}` was "keys must
     name a key", and a misspelled `layout` would type other characters). A tool without arguments still takes any,
     since some clients send a filler.

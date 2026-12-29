@@ -144,6 +144,8 @@ The role of the token sets the tools that the agent gets.
   computer received, and says how often the USB was not ready. It stops when a
   person takes control, or presses a key, clicks, or scrolls where the web UI
   does not block that, and when the client closes the request.
+- `type_text`, `paste_text` and `press_key` stop when the client closes the
+  request. What the computer received before that stays.
 - A tool with arguments refuses an argument that it does not have, before it
   sends input.
 - `paste_text` and `copy_text` use the clipboard of the connected computer. They

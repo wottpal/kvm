@@ -348,12 +348,12 @@ func mcpScroll(token *APIToken, args mcpArgs) (*mcpResult, error) {
 	return mcpAfterAction(fmt.Sprintf("Turned the wheel %s %d step(s) at %v,%v. If the content moved the wrong way or did not move, the computer has natural scrolling: use the opposite direction.", direction, amount, args["x"], args["y"]))
 }
 
-func mcpRunKeys(token *APIToken, steps []keyboard.MacroStep) error {
+func mcpRunKeys(ctx context.Context, token *APIToken, steps []keyboard.MacroStep) error {
 	hidSteps, err := keyboard.HIDSteps(steps)
 	if err != nil {
 		return err
 	}
-	return executeTokenKeyboardMacro(token, hidSteps)
+	return mcpExecuteMacro(ctx, token, hidSteps)
 }
 
 func mcpPointer(token *APIToken, x, y int, buttons uint8) error {
@@ -366,7 +366,7 @@ func mcpPointer(token *APIToken, x, y int, buttons uint8) error {
 	return rpcAbsMouseReport(x, y, buttons)
 }
 
-func mcpTypeText(token *APIToken, args mcpArgs) (*mcpResult, error) {
+func mcpTypeText(ctx context.Context, token *APIToken, args mcpArgs) (*mcpResult, error) {
 	text := args.text("text", "")
 	if text == "" {
 		return nil, errors.New("text must not be empty")
@@ -386,7 +386,7 @@ func mcpTypeText(token *APIToken, args mcpArgs) (*mcpResult, error) {
 		return nil, fmt.Errorf("the keyboard layout cannot type %s (JetKVM keyboard: %s)", strings.Join(quoted, ", "), name)
 	}
 	reportAPIActivity(token, fmt.Sprintf("Typed \u201c%s\u201d", mcpActionText(text)), nil, false)
-	if err := executeTokenKeyboardMacro(token, layout.TextSteps(text, 0, mcpTypeDelayMs)); err != nil {
+	if err := mcpExecuteMacro(ctx, token, layout.TextSteps(text, 0, mcpTypeDelayMs)); err != nil {
 		return nil, err
 	}
 	return mcpAfterAction(fmt.Sprintf("Typed %d character(s) with the %s.", len([]rune(text)), name))
@@ -430,7 +430,7 @@ func mcpCopyText(token *APIToken, _ mcpArgs) (*mcpResult, error) {
 	return nil, fmt.Errorf("the connected computer did not give its clipboard (%s). %s", clipboard.Status, instead)
 }
 
-func mcpPasteText(token *APIToken, args mcpArgs) (*mcpResult, error) {
+func mcpPasteText(ctx context.Context, token *APIToken, args mcpArgs) (*mcpResult, error) {
 	const instead = "Use type_text."
 	text := args.text("text", "")
 	if text == "" {
@@ -455,7 +455,7 @@ func mcpPasteText(token *APIToken, args mcpArgs) (*mcpResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := mcpRunKeys(token, []keyboard.MacroStep{step}); err != nil {
+	if err := mcpRunKeys(ctx, token, []keyboard.MacroStep{step}); err != nil {
 		return nil, fmt.Errorf("%w The text is on the clipboard of the connected computer, and %s was not pressed", err, keys)
 	}
 	return mcpAfterAction(fmt.Sprintf("Pasted %d character(s) with %s. If the text is not in the screenshot, the program has a different paste shortcut, for example ctrl+shift+v in a terminal. The text is still on the clipboard.", utf8.RuneCountInString(text), keys))
@@ -522,7 +522,7 @@ func mcpPressKey(ctx context.Context, token *APIToken, args mcpArgs) (*mcpResult
 		pressed = fmt.Sprintf("%s %d times", pressed, repeat)
 	}
 	reportAPIActivity(token, pressed, nil, false)
-	if err := mcpRunKeys(token, slices.Repeat([]keyboard.MacroStep{step}, repeat)); err != nil {
+	if err := mcpRunKeys(ctx, token, slices.Repeat([]keyboard.MacroStep{step}, repeat)); err != nil {
 		return nil, err
 	}
 	return mcpAfterAction(fmt.Sprintf("Pressed %s %d time(s).", combo, repeat))
@@ -799,7 +799,7 @@ func mcpTools() []mcpTool {
 			Required: []string{"x", "y", "direction"},
 		},
 		{
-			Name: "type_text", Role: APIRoleControl, Input: true, Run: mcpTypeText,
+			Name: "type_text", Role: APIRoleControl, Input: true, RunFor: mcpTypeText,
 			Description: "Type text on the keyboard at the current focus, 2000 characters at most. A window that just opened does not always have the focus: click it first. Use a newline for Enter. For shortcuts and special keys, use press_key. A program with autocorrect can change the typed text; paste_text puts in exact text. Returns a new screenshot.",
 			Properties: map[string]any{
 				"text":   map[string]any{"type": "string", "description": "The text to type."},
@@ -809,7 +809,7 @@ func mcpTools() []mcpTool {
 			Required: []string{"text"},
 		},
 		{
-			Name: "paste_text", Role: APIRoleControl, Input: true, Run: mcpPasteText,
+			Name: "paste_text", Role: APIRoleControl, Input: true, RunFor: mcpPasteText,
 			Description: "Paste text at the current focus through the clipboard: exact, fast, and independent of the keyboard layout. Needs OS Services on the connected computer; without it, the call returns an error and you use type_text. Replaces the clipboard content. Returns a new screenshot.",
 			Properties:  map[string]any{"text": map[string]any{"type": "string", "description": "The text to paste."}},
 			Required:    []string{"text"},

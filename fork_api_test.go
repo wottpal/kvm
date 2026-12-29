@@ -352,6 +352,24 @@ func TestMCPPressKeyForSecondsDoesNotStartForACallerThatLeft(t *testing.T) {
 	}
 }
 
+// A long text stops soon after its caller left, not at its end.
+func TestMCPTypingStopsWhenTheCallerLeaves(t *testing.T) {
+	setupTypingTest(t)
+	for _, call := range []string{
+		`{"name":"type_text","arguments":{"text":"` + strings.Repeat("a", 2000) + `"}}`,
+		`{"name":"press_key","arguments":{"keys":"a","repeat":50}}`,
+	} {
+		ctx, leave := context.WithCancel(context.Background())
+		time.AfterFunc(100*time.Millisecond, leave)
+		start := time.Now()
+		result, apiErr := mcpCallTool(ctx, &config.APIAccess.Tokens[0], json.RawMessage(call))
+		if took := time.Since(start); apiErr != nil || !result.IsError || !strings.Contains(result.Content[0].Text, "stopped") || took > 2*time.Second {
+			t.Errorf("%.40s: result %+v, error %v after %v", call, result, apiErr, took)
+		}
+		leave()
+	}
+}
+
 func TestMCPRefusesABodyThatIsNotOneRequest(t *testing.T) {
 	at, control := setupTypingTest(t)
 	ping := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
