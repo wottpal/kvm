@@ -113,3 +113,12 @@ func TestProofOnlyForATokenThatWorks(t *testing.T) {
 		t.Errorf("revoked token: got %d %q", code, proof)
 	}
 }
+
+// BlitzKVM's tests have the same values (AgentRouteTests.testProofValue).
+func TestProofValue(t *testing.T) {
+	key := sha256.Sum256([]byte("jk_test"))
+	got := hex.EncodeToString(apiTokenProof(key[:], "0123456789abcdef", bytes.Repeat([]byte{7}, 32)))
+	if want := "471d277a1c893f665d8b7d24207c7b16c48b36df5918c8a28382c06e4458d2f9"; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
