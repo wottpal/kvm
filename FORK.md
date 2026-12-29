@@ -616,6 +616,8 @@ It skips HTML comments and fenced code blocks.
     (D20). gVisor's `fdbased`
     link endpoint fails every multi-buffer packet with `EMSGSIZE` on 32-bit ARM, so the frames go through a channel
     endpoint instead.
+  - **On the computer** the link is one more network card (`cdc_ncm` on Linux). It has no DHCP server and no route, so an
+    operating system's installer must use the real card; without a cable in that one, it may offer the link first.
   - **Discovery:** the computer's link-local address comes from a ping to all nodes and an mDNS query (answered even
     with the macOS firewall's stealth mode on); duplicate address detection is off.
   - **API:** JSON-RPC `getHostLinkState` (`{"probe": bool}`: with probe it also tries the SSH server) returns
@@ -854,6 +856,59 @@ It skips HTML comments and fenced code blocks.
 - **Why:** a client must be able to trust the feature list on any board, and the fork should not have to be untangled
   from one board later.
 - **Remove when:** never (fork-only).
+
+### D23 — API and MCP additions for setting up a computer
+
+- **Since:** 2026-12-29
+- **Kind:** feature
+- **Upstream:** not proposed. Related: jetkvm/kvm#1915 asks for tools that hold a key down, jetkvm/kvm#1913 for input
+  tools without a screenshot (both open)
+- **Files:**
+  - `fork_api.go`
+  - `fork_api_test.go`
+  - `api_access.go`
+  - `api_mcp.go`
+  - `hidrpc.go`
+  - `internal/native/grpc_clientmethods.go`
+  - `internal/native/proxy.go`
+  - `internal/native/video.go`
+  - `internal/imagedownload/imagedownload.go`
+  - `internal/imagedownload/imagedownload_test.go`
+  - `jsonrpc.go`
+  - `os_services.go`
+  - `storage_download.go`
+  - `video.go`
+  - `API.md`
+- **What:** what an agent or script lacked while it installed Proxmox on a PC through `/api/mcp` and `/api/rpc`.
+  `API.md` describes the use (**Set up a computer**).
+  - `type_text` takes `layout` and `system` for one call; the settings stay as they are.
+  - `press_key` takes `seconds` (1–30): about five presses a second, on through the USB resets of a computer that
+    starts. It stops like all of a token's input (a person's input or control, a revoked token) and when the client
+    closes the request; the web UI hears of it every 5 s, since it hides Take control 20 s after the last activity. The result
+    counts attempts: a report that times out gives no error. `repeat` takes 50 presses in 3.5 s, and the screenshot
+    after them may wait over 8 s without a signal: together they miss the BIOS' moment.
+  - A key that a person presses in a native client, or in a web UI that doesn't show the token, now stops what a token
+    types at once. Upstream recorded that key only after it got the lock that the typing holds to its end, so 2000
+    characters of `type_text` ran on in front of it (`hidrpc.go`). What stops still sends a last release, as
+    upstream does, so no key stays down after a lost report; a key that a person pressed over VNC or JSON-RPC in that
+    fifth of a second goes with it.
+  - An MCP tool refuses arguments it doesn't have, by name and before it sends input (`{"key": "down"}` was "keys must
+    name a key", and a misspelled `layout` would type other characters). A tool without arguments still takes any,
+    since some clients send a filler.
+  - `getUptime` (View): seconds since the device and the app started, `device` and `app`.
+  - `getVideoState` has `captureAsleep`: `true` while the capture chip sleeps (a minute after the last viewer, by
+    default), and absent if that can't be read. During the Proxmox installation, `ready` stayed `true` for at least
+    49 s after the computer was off, until a screenshot. The call doesn't wake the chip, or a View token that polls
+    would keep it awake. With a viewer it is `false` without asking the native process, whose lock a starting video
+    may hold for a second; otherwise that question has a limit of 3 s. The `videoInputState` event doesn't have the
+    field. A state that anyone may poll also needed two locks that upstream leaves out: around the copy of the video
+    state, and where a restarted native process gets its client (`proxy.go`).
+  - `startStorageDownload` takes `sha256`: the download fails for a file with another hash, before the file gets its
+    name. `getStorageDownloadState` has `sha256` only after a check, so a client can tell that the firmware did one.
+- **Left out on purpose:** `deleteStorageFile` for Control tokens (it deletes the owner's images for good, and "its own
+  downloads" would need a record that survives the restarts of the JetKVM), and an HDMI re-plug method (D08 avoids
+  re-plugs; an Admin token can force one with `setEDID` and the current EDID).
+- **Remove when:** each item when upstream ships an equivalent.
 
 ## Repository settings
 

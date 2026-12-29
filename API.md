@@ -107,7 +107,7 @@ The role of the token sets the tools that the agent gets.
 | `type_text` | Control | Type text. |
 | `paste_text` | Control | Paste text through the clipboard. Needs OS Services. |
 | `copy_text` | Control | Get the clipboard text as exact characters. Needs OS Services. |
-| `press_key` | Control | Press a key or a key combination, for example `ctrl+c`. |
+| `press_key` | Control | Press a key or a key combination, for example `ctrl+c`, one or more times or for a number of seconds. |
 | `power` | Control | Press the power or reset button, switch the DC power on or off, wake the computer, or read the power state. The button actions need the ATX Power Control extension. The DC actions need the DC Power Control extension. |
 | `mount_image` | Control | Connect a disk image from a URL as a virtual USB drive. |
 | `unmount_image` | Control | Remove the virtual USB drive. |
@@ -134,7 +134,17 @@ The role of the token sets the tools that the agent gets.
 - `type_text` uses the keyboard layout and the target system from
   **Settings > Keyboard**. Set them to the layout and the operating system of
   the connected computer. When OS Services runs on that computer, it reports
-  the operating system. One call types a maximum of 2000 characters.
+  the operating system. One call types a maximum of 2000 characters. For one
+  call, `layout` (for example `en-US`) and `system` (`windows`, `linux`, or
+  `macos`) replace the settings.
+- `press_key` with `seconds` (30 at most) presses the key about 5 times a second
+  for that time. It continues while the USB of a computer that restarts is not
+  ready. The result gives the number of attempts, not of the presses that the
+  computer received, and says how often the USB was not ready. It stops when a
+  person takes control, or presses a key, clicks, or scrolls where the web UI
+  does not block that, and when the client closes the request.
+- A tool with arguments refuses an argument that it does not have, before it
+  sends input.
 - `paste_text` and `copy_text` use the clipboard of the connected computer. They
   need OS Services on that computer, with clipboard sharing on. Without it, the
   call returns an error that tells the agent to use `type_text` or to read the
@@ -165,6 +175,42 @@ The role of the token sets the tools that the agent gets.
     the call returns an error that says what to do.
 - A failed tool call returns a result with `isError` and a message that says
   what to do.
+
+## Set up a computer
+
+To install an operating system or to change the BIOS settings:
+
+- **Give the JetKVM its own power.** Many computers switch their USB ports off
+  while they restart. A JetKVM that gets its power from such a port restarts
+  too, and is back only after the BIOS. A powered USB hub between the computer
+  and the JetKVM, or a separate power supply, prevents this. `getUptime` gives
+  the seconds since the JetKVM (`device`) and its app (`app`) started. A small
+  `device` value after a lost connection means that the JetKVM restarted, for
+  example because it had no power.
+- **Open the BIOS or the boot menu.** Restart the computer, then call
+  `press_key` with the key and `seconds`, for example
+  `{"keys": "delete", "seconds": 20}`. With `/api/rpc`, call `keypressReport`
+  again and again.
+- **Use the layout of the screen that you type in.** A BIOS, a boot menu, and
+  an installer often use `en-US`, whatever the layout of the installed system
+  is. Give `type_text` that `layout`.
+- **Check the image.** `startStorageDownload` takes the SHA-256 hash of the
+  file as `sha256`. If the hash is different, the download fails and no
+  file with that name appears. `getStorageDownloadState` describes the last
+  download. The file is checked only if `status` is `done`, `filename` is the
+  file, and `sha256` is the hash. Earlier firmware ignores the parameter and
+  does not return `sha256`.
+- **Delete images with an Admin token.** A Control token can download an image,
+  but it cannot delete one.
+- **Do not trust an old video state.** The JetKVM turns its video capture off
+  some time after the last viewer or screenshot. Then `getVideoState` returns
+  `captureAsleep: true`, and the other video values can be from the time before:
+  `ready` can be `true` although the computer is off. Take a screenshot to turn
+  the capture on, then read the state again. Do the same when `captureAsleep`
+  is missing: the JetKVM does not know, or its firmware does not have the field.
+- **Select the correct network card.** With the USB link of BlitzKVM on, the
+  computer has a second network card with the MAC address `02:4a:4b:00:00:02`
+  (`cdc_ncm` on Linux). It has no DHCP server and no internet access.
 
 ## Roles
 
@@ -295,6 +341,7 @@ go test -run TestAPIReferenceIsCurrent -update-api-reference .
 | `getLocalVersion` |  | object |
 | `getStorageDownloadState` |  | object |
 | `getStorageSpace` |  | object |
+| `getUptime` |  | object |
 | `getUsbEmulationState` |  | boolean |
 | `getVideoState` |  | object |
 | `getVirtualMediaState` |  | object |
@@ -321,7 +368,7 @@ go test -run TestAPIReferenceIsCurrent -update-api-reference .
 | `setATXPowerAction` | `action`: string |  |
 | `setDCPowerState` | `enabled`: boolean |  |
 | `setJigglerState` | `enabled`: boolean |  |
-| `startStorageDownload` | `url`: string, `filename`: string | object |
+| `startStorageDownload` | `url`: string, `filename`: string, `sha256?`: string | object |
 | `unmountImage` |  |  |
 | `wakeHost` |  |  |
 | `wheelReport` | `wheelY`: number, `wheelX`: number |  |

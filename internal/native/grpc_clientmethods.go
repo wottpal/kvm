@@ -20,7 +20,10 @@ func (c *GRPCClient) VideoSetSleepMode(enabled bool) error {
 }
 
 func (c *GRPCClient) VideoGetSleepMode() (bool, error) {
-	resp, err := c.client.VideoGetSleepMode(context.Background(), &pb.Empty{})
+	// getVideoState asks this for any viewer's token and must not hang (D23).
+	ctx, cancel := context.WithTimeout(context.Background(), sleepModeWaitTimeout)
+	defer cancel()
+	resp, err := c.client.VideoGetSleepMode(ctx, &pb.Empty{})
 	if err != nil {
 		return false, err
 	}

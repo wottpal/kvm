@@ -36,7 +36,10 @@ func triggerVideoStateUpdate() {
 
 func rpcGetVideoState() (rpcVideoState, error) {
 	notifyFailsafeMode(currentSession)
-	return currentVideoState(), nil
+	asleep := captureAsleep() // first: the chip may go to sleep in between
+	state := currentVideoState()
+	state.CaptureAsleep = asleep
+	return state, nil
 }
 
 var (

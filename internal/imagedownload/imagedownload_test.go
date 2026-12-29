@@ -2,6 +2,8 @@ package imagedownload
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -515,5 +517,47 @@ func TestProgressEventsAreRateLimited(t *testing.T) {
 	}
 	if last := states[len(states)-1]; last.Status != StatusDone || last.Received != chunks*1000 {
 		t.Fatalf("last event = %+v", last)
+	}
+}
+
+func TestDownloadChecksTheSHA256Hash(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(payload) }))
+	defer ts.Close()
+	sum := sha256.Sum256(payload)
+	right := hex.EncodeToString(sum[:])
+	wrong := strings.Repeat("0", 64)
+	verified := func(d *Downloader, want string) State {
+		t.Helper()
+		if _, err := d.StartVerified(ts.URL+"/a.iso", "", want); err != nil {
+			t.Fatal(err)
+		}
+		d.Wait()
+		return d.State()
+	}
+
+	d, _ := newDownloader(t)
+	requireFailed(t, verified(d, wrong), ErrSHA256Mismatch)
+	requireEmptyDir(t, d.Dir)
+	// A failed check leaves the name free, and a hash may come in capitals.
+	if s := verified(d, " "+strings.ToUpper(right)+"\n"); s.Status != StatusDone || s.SHA256 != right {
+		t.Errorf("right hash: %+v", s)
+	}
+	if got := dirEntries(t, d.Dir); len(got) != 1 || got[0] != "a.iso" {
+		t.Errorf("files: %v", got)
+	}
+
+	d, _ = newDownloader(t)
+	if s := verified(d, ""); s.Status != StatusDone || s.SHA256 != "" {
+		t.Errorf("a file that was not checked: %+v", s)
+	}
+
+	d, _ = newDownloader(t)
+	for _, broken := range []string{"abc", right[:62], right + "00", strings.Repeat("g", 64)} {
+		if _, err := d.StartVerified(ts.URL+"/a.iso", "", broken); !errors.Is(err, ErrInvalidSHA256) {
+			t.Errorf("%q: %v", broken, err)
+		}
+	}
+	if s := d.State(); s.Status != StatusIdle {
+		t.Errorf("a refused hash started a download: %+v", s)
 	}
 }

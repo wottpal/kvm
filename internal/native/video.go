@@ -105,7 +105,7 @@ func (n *Native) getSleepMode() (bool, error) {
 		return strings.TrimSpace(string(data)) == "1", nil
 	}
 
-	return false, nil
+	return false, err
 }
 
 // VideoSetSleepMode sets the sleep mode for the video stream.

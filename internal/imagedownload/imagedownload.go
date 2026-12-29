@@ -2,8 +2,11 @@ package imagedownload
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"net/http"
@@ -42,6 +45,8 @@ var (
 	ErrCancelled         = errors.New("download cancelled")
 	ErrDowngrade         = errors.New("redirect from HTTPS to HTTP refused")
 	ErrTooManyRedirects  = errors.New("too many redirects")
+	ErrInvalidSHA256     = errors.New("sha256 must be the 64 hexadecimal digits of a SHA-256 hash")
+	ErrSHA256Mismatch    = errors.New("the SHA-256 hash of the file is not the expected one")
 )
 
 type Status string
@@ -60,6 +65,9 @@ type State struct {
 	Size     int64  `json:"size"`
 	Received int64  `json:"received"`
 	Error    string `json:"error,omitempty"`
+	// SHA256 is the hash that a complete file was checked against. It stays
+	// empty without a check.
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 func ParseURL(rawURL string) (*neturl.URL, error) {
@@ -151,6 +159,16 @@ func ResolveFilename(rawURL string, filename string) (string, error) {
 }
 
 func (d *Downloader) Start(rawURL string, filename string) (State, error) {
+	return d.StartVerified(rawURL, filename, "")
+}
+
+// StartVerified keeps the file only if it has the SHA-256 hash wantSHA256, in
+// hexadecimal. An empty one checks nothing.
+func (d *Downloader) StartVerified(rawURL string, filename string, wantSHA256 string) (State, error) {
+	wantSHA256 = strings.ToLower(strings.TrimSpace(wantSHA256))
+	if digest, err := hex.DecodeString(wantSHA256); err != nil || (len(digest) != 0 && len(digest) != sha256.Size) {
+		return State{}, ErrInvalidSHA256
+	}
 	filename, err := ResolveFilename(rawURL, filename)
 	if err != nil {
 		return State{}, err
@@ -172,7 +190,7 @@ func (d *Downloader) Start(rawURL string, filename string) (State, error) {
 	d.cancel = cancel
 	d.done = make(chan struct{})
 	d.state = State{Status: StatusDownloading, Filename: filename}
-	go d.run(ctx, u, filename, d.done)
+	go d.run(ctx, u, filename, wantSHA256, d.done)
 	return d.state, nil
 }
 
@@ -193,17 +211,18 @@ func (d *Downloader) Wait() {
 	}
 }
 
-func (d *Downloader) run(ctx context.Context, u *neturl.URL, filename string, done chan struct{}) {
+func (d *Downloader) run(ctx context.Context, u *neturl.URL, filename, wantSHA256 string, done chan struct{}) {
 	defer close(done)
 	d.notify()
 
-	err := d.transfer(ctx, u, filename)
+	err := d.transfer(ctx, u, filename, wantSHA256)
 
 	d.mu.Lock()
 	d.cancel(nil)
 	switch {
 	case err == nil:
 		d.state.Status = StatusDone
+		d.state.SHA256 = wantSHA256
 	case errors.Is(err, ErrCancelled):
 		d.state.Status = StatusCancelled
 	default:
@@ -238,7 +257,7 @@ func publicError(err error) string {
 	return err.Error()
 }
 
-func (d *Downloader) transfer(ctx context.Context, u *neturl.URL, filename string) (err error) {
+func (d *Downloader) transfer(ctx context.Context, u *neturl.URL, filename, wantSHA256 string) (err error) {
 	stallTimeout := d.StallTimeout
 	if stallTimeout == 0 {
 		stallTimeout = defaultStallTimeout
@@ -301,6 +320,10 @@ func (d *Downloader) transfer(ctx context.Context, u *neturl.URL, filename strin
 	stall := time.AfterFunc(stallTimeout, func() { stop(ErrStalled) })
 	defer stall.Stop()
 
+	var digest hash.Hash
+	if wantSHA256 != "" {
+		digest = sha256.New()
+	}
 	buf := make([]byte, 64*1024)
 	lastNotify := time.Now()
 	for {
@@ -309,6 +332,9 @@ func (d *Downloader) transfer(ctx context.Context, u *neturl.URL, filename strin
 			stall.Reset(stallTimeout)
 			if _, err := file.Write(buf[:n]); err != nil {
 				return err
+			}
+			if digest != nil {
+				digest.Write(buf[:n])
 			}
 			d.mu.Lock()
 			d.state.Received += int64(n)
@@ -326,6 +352,9 @@ func (d *Downloader) transfer(ctx context.Context, u *neturl.URL, filename strin
 		}
 	}
 	stall.Stop()
+	if digest != nil && hex.EncodeToString(digest.Sum(nil)) != wantSHA256 {
+		return ErrSHA256Mismatch
+	}
 
 	if err := file.Sync(); err != nil {
 		return err

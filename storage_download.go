@@ -46,7 +46,7 @@ func errIfDownloading(filename string) error {
 	return nil
 }
 
-func rpcStartStorageDownload(url string, filename string) (*imagedownload.State, error) {
+func rpcStartStorageDownload(url string, filename string, sha256 string) (*imagedownload.State, error) {
 	if err := initImagesFolder(); err != nil {
 		return nil, err
 	}
@@ -70,7 +70,7 @@ func rpcStartStorageDownload(url string, filename string) (*imagedownload.State,
 		}
 	}
 
-	state, err := imageDownloader.Start(url, filename)
+	state, err := imageDownloader.StartVerified(url, filename, sha256)
 	if err != nil {
 		return nil, err
 	}

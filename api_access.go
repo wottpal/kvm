@@ -184,7 +184,7 @@ func reportAPIDrag(token *APIToken, action string, from, to *APIPointer) {
 }
 
 func sendAPIActivity(activity APIActivity) {
-	session := currentSession
+	session := activeSession()
 	if session == nil {
 		return
 	}
@@ -463,16 +463,24 @@ func apiInputError(token *APIToken) *apiError {
 	return nil
 }
 
-func executeTokenKeyboardMacro(token *APIToken, macro []hidrpc.KeyboardMacroStep) error {
+func registerTokenKeyboardMacro(token *APIToken) (*keyboardMacroRun, error) {
 	run := tryRegisterKeyboardMacro()
 	if run == nil {
-		return &apiError{Status: http.StatusConflict, Code: apiErrHumanInput, Message: "The keyboard is in use. Wait a few seconds and try again."}
+		return nil, &apiError{Status: http.StatusConflict, Code: apiErrHumanInput, Message: "The keyboard is in use. Wait a few seconds and try again."}
 	}
 	run.allowed = func() error {
 		if apiErr := apiInputError(token); apiErr != nil {
 			return apiErr
 		}
-		return nil
+		return run.ctx.Err() // last: the check above may wait for a lock
+	}
+	return run, nil
+}
+
+func executeTokenKeyboardMacro(token *APIToken, macro []hidrpc.KeyboardMacroStep) error {
+	run, err := registerTokenKeyboardMacro(token)
+	if err != nil {
+		return err
 	}
 	return run.execute(nil, macro)
 }

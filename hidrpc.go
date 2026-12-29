@@ -51,6 +51,11 @@ func handleHidRPCMessage(message hidrpc.Message, session *Session, admission uin
 		}
 		return
 	case hidrpc.TypeKeypressReport, hidrpc.TypeKeyboardReport:
+		// Before the lock: what a token types holds it to the end, and stops
+		// only for a person it knows of (D23).
+		if session.acceptsInput() {
+			recordHumanInput()
+		}
 		keyboardMacroExec.Lock()
 		rpcErr = session.input(func() error { return handleHidRPCInput(message, session) })
 		keyboardMacroExec.Unlock()

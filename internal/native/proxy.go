@@ -473,10 +473,13 @@ func (p *NativeProxy) setUpGRPCClient() error {
 	if err != nil {
 		return fmt.Errorf("failed to create gRPC client: %w", err)
 	}
+	// Readers return at once until now: the restart left no client.
+	p.clientMu.Lock()
 	p.client = client
+	p.clientMu.Unlock()
 
 	// Wait for ready signal from the native process
-	if err := p.client.WaitReady(); err != nil {
+	if err := client.WaitReady(); err != nil {
 		// Clean up if ready failed
 		if p.cmd.Process != nil {
 			_ = p.cmd.Process.Kill()

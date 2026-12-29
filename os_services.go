@@ -371,6 +371,9 @@ type rpcVideoState struct {
 	Width          int     `json:"width"`
 	Height         int     `json:"height"`
 	FramePerSecond float64 `json:"fps"`
+	// CaptureAsleep: the capture chip sleeps, and the state is the one from
+	// before. Without it, that is not known (getVideoState only, D23).
+	CaptureAsleep *bool `json:"captureAsleep,omitempty"`
 
 	Source         string                `json:"source,omitempty"`
 	OSServices     *osServicesStatusJSON `json:"osServices,omitempty"`
@@ -381,7 +384,9 @@ type rpcVideoState struct {
 }
 
 func currentVideoState() rpcVideoState {
+	vncScreenMu.Lock() // the lock it is set under (native.go)
 	v := lastVideoState
+	vncScreenMu.Unlock()
 	state := rpcVideoState{
 		Ready:          v.Ready,
 		Streaming:      int(v.Streaming),

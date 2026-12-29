@@ -1679,6 +1679,7 @@ var rpcHandlers = map[string]RPCHandler{
 	"wheelReport":                {Func: rpcWheelReport, Params: []string{"wheelY", "wheelX"}, Input: true, Role: APIRoleControl},
 	"wakeHost":                   {Func: rpcWakeHost, Input: true, Role: APIRoleControl},
 	"getVideoState":              {Func: rpcGetVideoState, Role: APIRoleView},
+	"getUptime":                  {Func: rpcGetUptime, Role: APIRoleView}, // D23
 	"getOsServicesSettings":      {Func: rpcGetOsServicesSettings},
 	"setOsServicesSettings":      {Func: rpcSetOsServicesSettings, Params: []string{"settings"}},
 	"setVideoSchedule":           {Func: rpcSetVideoSchedule, Params: []string{"periodUs", "shiftUs"}, Role: APIRoleWebUI},
@@ -1748,7 +1749,7 @@ var rpcHandlers = map[string]RPCHandler{
 	"listStorageFiles":           {Func: rpcListStorageFiles, Role: APIRoleView},
 	"deleteStorageFile":          {Func: rpcDeleteStorageFile, Params: []string{"filename"}},
 	"startStorageFileUpload":     {Func: rpcStartStorageFileUpload, Params: []string{"filename", "size"}},
-	"startStorageDownload":       {Func: rpcStartStorageDownload, Params: []string{"url", "filename"}, Role: APIRoleControl},
+	"startStorageDownload":       {Func: rpcStartStorageDownload, Params: []string{"url", "filename"}, OptionalParams: []string{"sha256"}, Role: APIRoleControl},
 	"getStorageDownloadState":    {Func: rpcGetStorageDownloadState, Role: APIRoleView},
 	"cancelStorageDownload":      {Func: rpcCancelStorageDownload, Role: APIRoleControl},
 	"getWakeOnLanDevices":        {Func: rpcGetWakeOnLanDevices, Role: APIRoleControl},

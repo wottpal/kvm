@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -71,6 +72,8 @@ type mcpTool struct {
 	Properties  map[string]any
 	Required    []string
 	Run         func(token *APIToken, args mcpArgs) (*mcpResult, error)
+	// RunFor replaces Run for a tool that ends with its caller's request (D23).
+	RunFor func(ctx context.Context, token *APIToken, args mcpArgs) (*mcpResult, error)
 }
 
 func (a mcpArgs) number(name string) (int, error) {
@@ -371,9 +374,7 @@ func mcpTypeText(token *APIToken, args mcpArgs) (*mcpResult, error) {
 	if utf8.RuneCountInString(text) > mcpMaxTypeText {
 		return nil, fmt.Errorf("text must have at most %d characters. Send the rest in a second call", mcpMaxTypeText)
 	}
-	system := keyboardTargetSystem()
-	name := fmt.Sprintf("%s layout for %s", config.KeyboardLayout, system)
-	layout, err := keyboard.GetLayout(config.KeyboardLayout, system)
+	layout, name, err := mcpTypingLayout(args)
 	if err != nil {
 		return nil, err
 	}
@@ -503,11 +504,14 @@ func mcpKeyStep(combo string) (keyboard.MacroStep, error) {
 	return step, nil
 }
 
-func mcpPressKey(token *APIToken, args mcpArgs) (*mcpResult, error) {
+func mcpPressKey(ctx context.Context, token *APIToken, args mcpArgs) (*mcpResult, error) {
 	combo := args.text("keys", "")
 	step, err := mcpKeyStep(combo)
 	if err != nil {
 		return nil, err
+	}
+	if _, ok := args["seconds"]; ok {
+		return mcpPressForSeconds(ctx, token, combo, step, args)
 	}
 	repeat, err := args.numberOr("repeat", 1)
 	if err != nil || repeat < 1 || repeat > mcpMaxKeyRepeat {
@@ -796,9 +800,13 @@ func mcpTools() []mcpTool {
 		},
 		{
 			Name: "type_text", Role: APIRoleControl, Input: true, Run: mcpTypeText,
-			Description: "Type text on the keyboard at the current focus, 2000 characters at most. Use a newline for Enter. For shortcuts and special keys, use press_key. A program with autocorrect can change the typed text; paste_text puts in exact text. Returns a new screenshot.",
-			Properties:  map[string]any{"text": map[string]any{"type": "string", "description": "The text to type."}},
-			Required:    []string{"text"},
+			Description: "Type text on the keyboard at the current focus, 2000 characters at most. A window that just opened does not always have the focus: click it first. Use a newline for Enter. For shortcuts and special keys, use press_key. A program with autocorrect can change the typed text; paste_text puts in exact text. Returns a new screenshot.",
+			Properties: map[string]any{
+				"text":   map[string]any{"type": "string", "description": "The text to type."},
+				"layout": map[string]any{"type": "string", "description": "Keyboard layout that the computer uses now, for this call only, for example en-US or de-DE. Default: the layout in the JetKVM settings. A BIOS, a boot menu and an installer often use en-US."},
+				"system": mcpEnum("System whose version of the layout to use, for this call only. Default: the system that OS Services reports, or the one in the JetKVM settings.", keyboard.Systems...),
+			},
+			Required: []string{"text"},
 		},
 		{
 			Name: "paste_text", Role: APIRoleControl, Input: true, Run: mcpPasteText,
@@ -811,11 +819,12 @@ func mcpTools() []mcpTool {
 			Description: "Get the clipboard text of the connected computer as exact characters. First select the text and press the copy shortcut with press_key (ctrl+c, on macOS meta+c). Needs OS Services on the connected computer; without it, the call returns an error and you read the text from a screenshot.",
 		},
 		{
-			Name: "press_key", Role: APIRoleControl, Input: true, Run: mcpPressKey,
-			Description: "Press one key or one key combination, for example enter, esc, tab, f5, ctrl+c, alt+f4, ctrl+alt+delete, cmd+space. Returns a new screenshot.",
+			Name: "press_key", Role: APIRoleControl, Input: true, RunFor: mcpPressKey,
+			Description: "Press one key or one key combination, for example enter, esc, tab, f5, ctrl+c, alt+f4, ctrl+alt+delete, cmd+space. To open a BIOS or a boot menu, restart the computer, then press its key with seconds. Returns a new screenshot.",
 			Properties: map[string]any{
-				"keys":   map[string]any{"type": "string", "description": "Key names joined with +. Modifiers: ctrl, shift, alt, altgr, meta. cmd and win are other names for meta."},
-				"repeat": mcpNumber("Number of presses. Default: 1."),
+				"keys":    map[string]any{"type": "string", "description": "Key names joined with +. Modifiers: ctrl, shift, alt, altgr, meta. cmd and win are other names for meta."},
+				"repeat":  mcpNumber("Number of presses. Default: 1."),
+				"seconds": mcpNumber(fmt.Sprintf("Press again and again for this many seconds, about 5 times a second, %d at most. Use it instead of repeat.", mcpMaxKeySeconds)),
 			},
 			Required: []string{"keys"},
 		},
@@ -890,7 +899,7 @@ func mcpToolList(token *APIToken) []gin.H {
 	return tools
 }
 
-func mcpCallTool(token *APIToken, params json.RawMessage) (*mcpResult, *apiError) {
+func mcpCallTool(ctx context.Context, token *APIToken, params json.RawMessage) (*mcpResult, *apiError) {
 	var call struct {
 		Name      string  `json:"name"`
 		Arguments mcpArgs `json:"arguments"`
@@ -904,6 +913,9 @@ func mcpCallTool(token *APIToken, params json.RawMessage) (*mcpResult, *apiError
 		return nil, &apiError{Code: -32602, Message: "Unknown tool: " + call.Name}
 	}
 	tool := tools[index]
+	if err := mcpUnknownArguments(tool, call.Arguments); err != nil {
+		return mcpToolError(err), nil
+	}
 
 	refused := apiAccessError
 	if tool.Input {
@@ -912,13 +924,22 @@ func mcpCallTool(token *APIToken, params json.RawMessage) (*mcpResult, *apiError
 	if apiErr := refused(token); apiErr != nil {
 		return mcpToolError(apiErr), nil
 	}
+	if err := ctx.Err(); err != nil {
+		return mcpToolError(err), nil // the caller left
+	}
 	if tool.Input {
 		releaseHeldInput()
 	}
 
 	scopedLogger := apiLogger.With().Str("token", token.Name).Str("tool", tool.Name).Logger()
 	start := time.Now()
-	result, err := tool.Run(token, call.Arguments)
+	var result *mcpResult
+	var err error
+	if tool.RunFor != nil {
+		result, err = tool.RunFor(ctx, token, call.Arguments)
+	} else {
+		result, err = tool.Run(token, call.Arguments)
+	}
 	if err != nil {
 		scopedLogger.Warn().Err(err).Msg("MCP tool failed")
 		return mcpToolError(err), nil
@@ -937,8 +958,11 @@ func mcpToolError(err error) *mcpResult {
 
 func handleAPIMCP(c *gin.Context) {
 	var request mcpRequest
-	body := http.MaxBytesReader(c.Writer, c.Request.Body, apiMaxBodyBytes)
-	decodeErr := json.NewDecoder(body).Decode(&request)
+	// To its end: before that, the server doesn't see the client leave (D23).
+	body, decodeErr := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, apiMaxBodyBytes))
+	if decodeErr == nil {
+		decodeErr = json.Unmarshal(body, &request)
+	}
 
 	token, apiErr := authenticateAPIToken(c.GetHeader("Authorization"))
 	if apiErr != nil {
@@ -976,7 +1000,7 @@ func handleAPIMCP(c *gin.Context) {
 	case "tools/list":
 		result = gin.H{"tools": mcpToolList(token)}
 	case "tools/call":
-		toolResult, apiErr := mcpCallTool(token, request.Params)
+		toolResult, apiErr := mcpCallTool(c.Request.Context(), token, request.Params)
 		if apiErr != nil {
 			c.JSON(http.StatusOK, gin.H{"jsonrpc": "2.0", "id": request.ID, "error": gin.H{"code": apiErr.Code, "message": apiErr.Message}})
 			return
