@@ -13,7 +13,7 @@ or removes a divergence updates this file in the same pull request.
   released only in part, as 0.5.13 pre-releases.
 - **Fork created:** 2026-10-11. Last upstream sync: 2026-12-27 (`dev` to #2046; the sync before, 2026-12-04, took
   `release/0.5.11`).
-- **Latest release:** `release/0.5.12-fork.4` (see **Releases**).
+- **Latest release:** `release/0.5.12-fork.5` (see **Releases**).
 
 ## Policy
 
@@ -979,6 +979,7 @@ upstream sync cannot start running in this fork unnoticed.
 | `release/0.5.12-fork.2` | `1adb414` (`release/0.5.12` plus upstream `dev` to #2046) | `69811560aa8c317267e082888aec29e7ab34d6faebc80c118fb2f4a3003e520c` | D01–D21 | Upstream sync (self-signed HTTPS before the first time sync, #2046) and D15: Go 1.26.12, `x/net` 0.64.0 and `sftp` 1.13.13 fix seven known vulnerabilities the app reached; of `51c0bc9b`, built as 0.5.12; 66,185,724 bytes; installed on the maintainer's device 2026-12-27 with the boot guard (BlitzKVM 0.6.2 bundles it). Frame start → bitstream 13.7 ms at 1504×948, 90 Hz, as before |
 | `release/0.5.12-fork.3` | `1adb414` (`release/0.5.12` plus upstream `dev` to #2046) | `f90e174a1a4b68f855f089be6ebb3fa7e9ef9c60b3af7cce7d19f58d9bb8f6c4` | D01–D22 | D22: groundwork for other hardware, nothing changes on a JetKVM; of `015a34ac`, built as 0.5.12; 66,185,700 bytes; installed on the maintainer's device 2026-12-28 with the boot guard (BlitzKVM 0.6.3 bundles it) |
 | `release/0.5.12-fork.4` | `1adb414` (`release/0.5.12` plus upstream `dev` to #2046) | `0bc1842a9b6ff208fb716baff6092478e915c94f72a0f28c711259e0c54e2b86` | D01–D23 | D23: API and MCP additions for setting up a computer, and a person's key stops a token's typing at once; of `f5978fbd`, built as 0.5.12; 66,210,332 bytes; installed on the maintainer's device 2026-12-29 (BlitzKVM 0.6.4 bundles it). Checked there: `layout` per call, `press_key` with `seconds` (50 presses in 9.9 s), a person's key stops `type_text` (after 32 of 700 characters) and `press_key`, `captureAsleep` with the chip put to sleep by hand, downloads with a right and a wrong `sha256`, a remote approval. Not checked: `press_key` with `seconds` through a computer's restart |
+| `release/0.5.12-fork.5` | `1adb414` (`release/0.5.12` plus upstream `dev` to #2046) | `a7b9ab237d11b9d2ad3fdf931dd44457b68b9bbc64121b695787e6372dcaf3e2` | D01–D24 | D24: a JetKVM proves that it knows a token before a client sends it; D23: typing stops when the agent's request ends; of `0ba8063f`, built as 0.5.12; 66,214,476 bytes; installed on the maintainer's device 2026-12-29 (BlitzKVM 0.7.0 bundles it). Checked there: the proof, and BlitzKVM's agent bridge over the local address alone. Not checked: typing that stops when its request ends |
 
 Fork releases are tagged `release/<upstream version>-fork.<n>`, for example `release/0.5.10-fork.1`, where
 `<upstream version>` is the latest upstream release whose changes the merge base holds (upstream released 0.5.10
