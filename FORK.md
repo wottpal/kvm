@@ -1,27 +1,38 @@
 # Fork divergences
 
-This repository is a fork of [jetkvm/kvm](https://github.com/jetkvm/kvm) (GPL-2.0), the JetKVM device firmware. It
-tunes the video encoder for desktop content, adds the encoder control that the BlitzKVM app uses and streams the
-host's audio as Opus. This file lists every **divergence**: each change that makes this fork differ from upstream `dev`. A pull request that adds, changes
-or removes a divergence updates this file in the same pull request.
+This repository is a fork of [jetkvm/kvm](https://github.com/jetkvm/kvm) (GPL-2.0), the JetKVM device firmware. It is
+the firmware that the [BlitzKVM](https://github.com/wottpal/blitzkvm) app ships: an encoder tuned for desktop content
+that the app controls, Opus audio, a USB link to the computer, an approval broker, and security fixes. This file lists
+every **divergence**: each change that makes this fork differ from upstream `dev`. A change that adds, changes or
+removes a divergence updates this file in the same commit.
+
+It is a reference: read [Policy](#policy) and the sections of the divergences you touch
+([index](#index)), and a [procedure](#procedures) when you need it. Rules and commands are in the
+[README](README.md#fork-guide-maintainers-and-coding-agents).
 
 ## Base
 
 - **Upstream:** [jetkvm/kvm](https://github.com/jetkvm/kvm), branch `dev`
 - **Merge base:** `1adb4148da674f3c00115c3025b754e54fcbcbf9`, upstream `dev` at "fix(https): create the self-signed
-  certificate before the first time sync" (#2046), 2026-12-27: `release/0.5.12` and the 101 `dev` commits after it, which upstream has
-  released only in part, as 0.5.13 pre-releases.
-- **Fork created:** 2026-10-11. Last upstream sync: 2026-12-27 (`dev` to #2046; the sync before, 2026-12-04, took
-  `release/0.5.11`).
+  certificate before the first time sync" (#2046), 2026-12-27: `release/0.5.12` and the 101 `dev` commits after it,
+  which upstream has released only in part, as 0.5.13 pre-releases.
+- **Fork created:** 2026-10-11. Last upstream sync: 2026-12-27 (`dev` to #2040, then to #2046); the one before,
+  2026-12-04, took `release/0.5.11`.
 - **Latest release:** `release/0.5.12-fork.5` (see **Releases**).
 
 ## Policy
 
 - **Firmware only.** The fork never changes the web UI (`ui/`) or the device's persisted configuration, and changes
-  its update mechanism in one way only: a fork build never updates itself (D21). Every divergence lives in the video,
-  audio or input path and its control API, hardens the device's security (D15, D16), adds a service for BlitzKVM that
-  stock firmware simply lacks (D17's host link, D20's approval broker), or keeps a fork build installed (D21). The fork's state lives outside the configuration, where stock firmware ignores it: D16's and
-  D17's flag files and D20's directory (`/userdata/jetkvm/approvals`).
+  its update mechanism in one way only: a fork build never updates itself (D21). A divergence in the firmware does
+  one of these:
+  - improve video, audio, input or the connection, or the API that controls them;
+  - harden the device (D15, D16, D24);
+  - add a service for BlitzKVM that stock firmware simply lacks (D17's host link, D20's approval broker);
+  - extend upstream's API and MCP server (D23);
+  - prepare for other hardware without changing anything on a JetKVM (D22).
+
+  The fork's state lives outside the configuration, where stock firmware ignores it: D16's and D17's flag files and
+  D20's directory (`/userdata/jetkvm/approvals`).
 - **Defaults change for every client.** Encoder divergences change what every client gets, the web UI included.
   Runtime overrides stay in memory and drop back to those defaults whenever the stream stops or another session
   takes over.
@@ -46,6 +57,15 @@ The divergence audit (D02) reads the **Files** lists and the workflow inventory 
 It skips HTML comments and fenced code blocks.
 
 ## Divergences
+
+### Index
+
+- **Video:** [D03](#d03--color-signaling-matches-the-hdmi-bridge) color tags; [D04](#d04--keyframes-on-demand) keyframes on demand; [D05](#d05--encoder-tuned-for-desktop-content) encoder settings; [D06](#d06--runtime-encoder-control) encoder control at run time, table of all parameters; [D07](#d07--still-screen-refresh) still-screen refresh; [D08](#d08--no-hdmi-re-plug-when-the-app-restarts) no HDMI re-plug at app start; [D10](#d10--capture-buffers-for-modes-up-to-419-megapixels) capture buffers; [D11](#d11--early-submit-encoding-overlaps-the-capture) early encode; [D13](#d13--client-driven-region-refresh) region refresh; [D18](#d18--frame-pacing-and-frame-rate-changes-without-a-keyframe) frame pacing
+- **Audio, input, connection:** [D09](#d09--data-channels-recover-within-a-second-after-a-network-hiccup) data channels after a network hiccup; [D12](#d12--wheel-reports-over-hid-rpc-and-the-firmware-feature-list) wheel and `getFirmwareFeatures`; [D14](#d14--opus-audio-with-silence-suppression) Opus; [D19](#d19--stun-servers-from-a-local-client) STUN servers
+- **Security:** [D15](#d15--security-hardening) hardening and dependency fixes; [D16](#d16--browser-access-switch) browser access switch; [D24](#d24--proof-before-the-token) proof before the token
+- **Services for BlitzKVM:** [D17](#d17--host-link) host link; [D20](#d20--approval-broker) approval broker
+- **API and MCP:** [D23](#d23--api-and-mcp-additions-for-setting-up-a-computer) setting up a computer
+- **The fork itself:** [D01](#d01--fork-notice-and-divergence-log) notice and this file; [D02](#d02--divergence-audit-in-ci) audit and CI; [D21](#d21--no-automatic-updates) no automatic updates; [D22](#d22--ready-for-other-hardware) other hardware
 
 ### D01 — Fork notice and divergence log
 
@@ -77,7 +97,8 @@ It skips HTML comments and fenced code blocks.
   listed path must still differ, a directory entry may only name a directory the fork adds, and every workflow file
   must be in the workflow inventory. Run it locally with `python3 scripts/fork/audit_divergence.py` after
   `git fetch upstream dev` (`--staged` audits the index before committing). Since D15 the workflow also runs the fork's
-  plain Go tests on linux/386. `scripts/fork/install_guard.sh` is the boot guard for remote installs (see Procedures).
+  plain Go tests on linux/386. `scripts/fork/install_guard.sh` is the boot guard for remote installs, and
+  `scripts/fork/merge_losses.py` lists the lines an upstream sync may have lost (see Procedures).
   Three of upstream's workflows run only in `jetkvm/kvm`, by a condition the fork adds: `release-notify` (0.5.11,
   #1814) comments on the issues that a release fixes, `diagnostics-reminder` (0.5.12, #1850) on recovery mode
   reports, and `release-sync` (#1893) registers a pushed `release/*` tag with upstream's update API. The issues and
@@ -122,8 +143,8 @@ It skips HTML comments and fenced code blocks.
   - The JSON-RPC method `requestKeyframe` (no parameters, returns `null`) goes to upstream's requester, for the
     current session only.
   - The native side (`video_request_keyframe`) verifies each request by watching the encoder output for an IDR, and
-    keeps the first path that works: `RK_MPI_VENC_RequestIDR` instant (this rockit build rejects it), non-instant
-    (upstream's only path; it returns success even when the encoder ignores it), then a one-frame change of the GOP
+    keeps the first path that works: `RK_MPI_VENC_RequestIDR` instant (this rockit build rejects it with
+    `0xa0048008`), non-instant (upstream's only path; it returns success even when the encoder ignores it), then a one-frame change of the GOP
     length, which makes MPP resend SPS/PPS with an IDR. The wait runs on the monotonic clock, so a wall-clock step
     (NTP at boot) cannot stretch it, and takes no lock that a stream restart holds.
   - The still refresh (D07) uses the same paths but cannot wait for its own keyframe: a path that is rejected, or
@@ -150,7 +171,8 @@ It skips HTML comments and fenced code blocks.
   - **Super-frame re-encode** of any frame above 800 KiB (2.5 MiB since D07), below the native frame socket's limit
     in `internal/native/proxy.go` (then 1,036,800 bytes; D07 raises it), which would otherwise end the stream.
   - Env overrides, read once when the native process starts: `JETKVM_VENC_MIN_QP` (8–40), `JETKVM_VENC_MAX_QP`,
-    `JETKVM_VENC_GOP_SECONDS` (0.5–60; 0.5–300 since D07) and `JETKVM_VENC_AQ` (0/1).
+    `JETKVM_VENC_GOP_SECONDS` (0.5–60; 0.5–300 since D07) and `JETKVM_VENC_AQ` (0/1). D06 has the table of all of them.
+    An invalid value is ignored and logged; an invalid GOP becomes 0.5 s.
   - `log_notice` is always emitted (rendered as info, whatever the native log level), and the encoder's configuration
     lines use it, so the active settings are visible in every log.
 - **Why:** upstream never sets rate-control parameters, so Rockchip's defaults apply: a frame-level QP floor of about
@@ -214,7 +236,23 @@ It skips HTML comments and fenced code blocks.
     `webui` role, which no token has; the `get…` methods need an admin token. `API.md` is generated from the table
     (`go test -run TestAPIReferenceIsCurrent -update-api-reference .`).
   - Status object: the parameters, plus `sourceFps`, `encodeFps`, `gopFrames`, `effectiveBitrateKbps`,
-    `effectiveMaxBitrateKbps`, `codec` and `streaming`.
+    `effectiveMaxBitrateKbps`, `codec` and `streaming` (and `captureMaxBytes`, D10).
+  - All parameters today, with those that later divergences added (`VideoEncoderParams` in
+    `internal/native/encoder_params.go`). A variable sets the default of a field and is read when the native process
+    starts; an installed build starts without any.
+
+    | Field            | Variable                  | Default | Range                        | Changed live                |
+    | ---------------- | ------------------------- | ------- | ---------------------------- | --------------------------- |
+    | `minQp`          | `JETKVM_VENC_MIN_QP`      | 18      | 8–40                         | no keyframe                 |
+    | `maxQp`          | `JETKVM_VENC_MAX_QP`      | 42      | `minQp`–51                   | no keyframe                 |
+    | `aq`             | `JETKVM_VENC_AQ` (0/1)    | `false` |                              | no keyframe                 |
+    | `gopSeconds`     | `JETKVM_VENC_GOP_SECONDS` | 60      | 0.5–300                      | one keyframe                |
+    | `maxFps`         | `JETKVM_VENC_MAX_FPS`     | 0       | 0–120, 0 = source rate       | no keyframe since D18       |
+    | `bitrateKbps`    |                           | 0       | 100–50,000, 0 = by quality   | no keyframe                 |
+    | `maxBitrateKbps` |                           | 0       | 100–50,000, 0 = 1.5× target  | no keyframe                 |
+    | `stillQp`        | `JETKVM_VENC_STILL_QP`    | 8       | 1–51, `minQp` or more = off  | no keyframe                 |
+    | `autoRefresh`    |                           | `true`  |                              | no keyframe (D13)           |
+    | `paceKbps`       |                           | 0       | 100–50,000, 0 = off          | no keyframe (D18)           |
 - **Why:** the BlitzKVM app adapts quality to the network (frame rate, bitrate, QP floor) without re-plugging
   HDMI or restarting the stream.
 - **Remove when:** upstream offers equivalent runtime control.
@@ -262,6 +300,9 @@ It skips HTML comments and fenced code blocks.
 - **Why:** P-frames never refine a still picture: the encoder skips blocks whose residual is small, at any QP. Measured
   on the BlitzKVM app's maximum level: light text 53.2 → 60.5 dB, colored text 28.1 → 51.5 dB (with the app's
   color reconstruction), a still screen 0.54 → 0.08 Mbit/s.
+- **Tried and dropped:** a lower QP floor for P-frames (they never refine a still picture, see above); changing
+  rate-control parameters for the refresh (it restarts rate control, 2–7 dB on the next moving frames); reading frame
+  pixels on the CPU to detect changes (1.6–4.5 ms per frame through the uncached mapping).
 - **Trade-off:** other keyframes may go below `minQp` too. On a still desktop, keyframes from a PLI measured 103 KB
   instead of 87 KB (default parameters) and 165 KB instead of 136 KB (minimum QP 10).
 - **Remove when:** upstream refines still screens.
@@ -985,54 +1026,69 @@ Fork releases are tagged `release/<upstream version>-fork.<n>`, for example `rel
 `<upstream version>` is the latest upstream release whose changes the merge base holds (upstream released 0.5.10
 from a branch, so a release tag need not be in `dev`; 0.5.11 is tagged on `dev`). The binary itself is built with that version
 (`make build_release VERSION=0.5.12`): a `-dev` or other pre-release version sorts below the release, and the web UI
-would offer the release as an update. Builds before `release/0.5.10-fork.1` update themselves: with auto-update on, the
+would offer the release as an update. Always pass `VERSION`: the Makefile's default is upstream's next version (0.5.13
+now). Builds before `release/0.5.10-fork.1` update themselves: with auto-update on, the
 next upstream release replaced them (D21).
+
+The fork publishes tags, not binaries. BlitzKVM bundles the binary of the release its `macos/Support/Firmware.json`
+pins; a rebuild of the tag has another SHA-256, since the build time is in it.
 
 ## Procedures
 
 ### Set up a clone
 
 ```sh
+git clone https://github.com/wottpal/blitzkvm.git            # next to kvm: optional, but recommended
 git clone https://github.com/wottpal/kvm.git && cd kvm
 git remote add --no-tags upstream https://github.com/jetkvm/kvm.git
 git remote set-url --push upstream DISABLED
 git fetch upstream dev
 ```
 
+Keep both clones side by side under these names: the Mac app bundles `../kvm/bin/jetkvm_app`, and
+`scripts/fork/sync_approval.sh` takes the approval module from `../blitzkvm`. `--no-tags` keeps upstream's release tags
+out of the clone.
+
 ### Build
 
-On Apple silicon with Docker or OrbStack:
+The commands are in the README's [playbook](README.md#playbook): build image, web UI, release binary, in this order.
 
-```sh
-bash -c 'source scripts/build_utils.sh && build_docker_image'   # linux/amd64 buildkit image (Rosetta)
-nvm use "$(cat ui/.nvmrc)" && make frontend                      # Node 22, embedded via go:embed
-make build_release VERSION=0.5.12                                # bin/jetkvm_app, ARM uClibc
-```
-
-`ghcr.io/jetkvm/buildkit` refuses anonymous pulls, so the image is built locally from `Dockerfile.build` (Go 1.26.12,
-D15; rebuild it when that line changes); pass its tag as `DOCKER_BUILD_TAG` if it differs. After a change to `internal/native/proto/native.proto`, regenerate the Go code
-with `scripts/generate_proto.sh`, using the generator versions named in the generated files' headers (protoc 3.21.12,
-protoc-gen-go v1.36.11, protoc-gen-go-grpc v1.6.1).
+- `ghcr.io/jetkvm/buildkit` refuses anonymous pulls, so the image is built locally from `Dockerfile.build` (Go 1.26.12,
+  D15; linux/amd64, so Rosetta runs it on Apple silicon). Rebuild it when that file changes. `DOCKER_BUILD_TAG` names it
+  for the image and for the build.
+- `make build_release` embeds the web UI from `static/`, which `make frontend` writes.
+- Every build overwrites `bin/jetkvm_app`, the binary that BlitzKVM pins and bundles. Copy a released one aside before
+  you build something else.
+- After a change to `internal/native/proto/native.proto`, run `scripts/generate_proto.sh` with the generator versions
+  the README names.
 
 ### Install on a device
 
-Enable **Developer Mode** in the device's web UI and add an SSH key (user `root`). The device has no SFTP server;
-copy files with `ssh ... "cat > file" < file`.
+BlitzKVM's Device Settings does all of this by itself for the build it ships. For your own build, BlitzKVM's
+[firmware/DEPLOY.md](https://github.com/wottpal/blitzkvm/blob/main/firmware/DEPLOY.md) has the commands, with the checks
+before and after. Ask the maintainer before you touch their device. How it works:
 
+- **Access:** SSH as `root`, with Developer mode and a key set in the web UI. The device has no SFTP server; copy files
+  with `ssh ... "cat > file" < file`.
 - **Test without installing:** copy the binary to `/userdata/jetkvm/bin/jetkvm_app_debug`, stop the installed app
   (`killall jetkvm_app`) and start the copy. A reboot brings back the installed app. Stop the copy first
   (`killall jetkvm_app_debug`): the shutdown script waits for a process named `jetkvm_app`, so `reboot` hangs while
   the copy runs.
 - **Install:** back up `/userdata/jetkvm/bin/jetkvm_app`, copy the build to `/userdata/jetkvm/jetkvm_app.update`,
   check its SHA-256, `sync` and reboot. At boot the device moves the update into place, as an OTA update does.
+  `scripts/dev_deploy.sh -i` skips the backup, the check and the guard, and builds with the Makefile's version: don't
+  use it.
 - **Install remotely** (a device you reach only over the network, such as Tailscale): also copy
   `scripts/fork/install_guard.sh` to `/userdata/init.d/S99install-guard` and `chmod +x` it (the boot scripts run
   only executables there), keep the running build as `/userdata/jetkvm/jetkvm_app.backup`, and write `0` to
   `/userdata/install-guard.armed` before the reboot. If the new app doesn't answer `/device/status` within 2.5–4
   minutes of a boot and again 5 minutes later, or the device boots 3 times without that (a crash loop), the guard
   puts the backup back and reboots. A `reboot` sent to the background (`(sleep 1; reboot) > /dev/null 2>&1 &`) must
-  have its output redirected: a write to the SSH channel after it closed kills it. Delete the marker once the new
-  build has proven itself. BlitzKVM's JetKVM Setup does all this by itself.
+  have its output redirected: a write to the SSH channel after it closed kills it. Delete the marker and the script
+  once the new build has proven itself.
+- **VPN clients:** upstream's built-in Tailscale (since 0.5.12) and NetBird (after it) run inside the app. A device
+  reached through one of them is gone while the app is stopped or doesn't start, so do a test run only on the local
+  network. A separately installed Tailscale (`/userdata/init.d/S22tailscale`) doesn't depend on the app.
 
 ### Sync with upstream
 
@@ -1069,7 +1125,7 @@ copy files with `ssh ... "cat > file" < file`.
 
 - **Firmware:** install upstream's `jetkvm_app` the same way (the backup, or the release binary with its `.sha256`
   and `.sig`). The fork adds no configuration keys (encoder overrides live in memory), so the stock app starts from
-  the same configuration; it ignores D16's flag file.
+  the same configuration; it ignores D16's and D17's flag files and D20's directory.
 - **D15:** stock firmware drops these protections again; the TLS certificates already minted stay in the store.
 - **D16:** stock firmware answers browsers again whatever the flag says. `rm /userdata/jetkvm/browser-access.off`
   (SSH in developer mode) turns browser access back on without BlitzKVM.
@@ -1079,10 +1135,17 @@ copy files with `ssh ... "cat > file" < file`.
 - **D18:** earlier fork builds ignore `paceKbps` (unknown parameters are ignored), and a frame rate change costs a
   keyframe there again; stock firmware has no `setVideoEncoderParams` at all (D06). BlitzKVM sends `paceKbps` only
   where `getFirmwareFeatures` lists `framePacing`.
+- **D20:** stock firmware has no broker: nobody is asked any more, and the computer's prompts wait for a password as
+  before. The broker's keys and the roster stay in `/userdata/jetkvm/approvals`, so approvals are on again once a fork
+  build returns. Never delete the directory to clean up.
 - **D21:** stock firmware and fork builds before `release/0.5.10-fork.1` update themselves again while the Auto Update
-  setting is on (on by default; the web UI's General settings, or `setAutoUpdateState`): the next upstream release
+  setting is on (on by default; **Automatic updates** in the web UI's settings, or `setAutoUpdateState`): the next upstream release
   then replaces a fork build.
 - **D19:** stock firmware ignores `iceServers` on local sessions, so away from home BlitzKVM mostly stays on the
   tunnel (a window waits 1.5 s for a direct path first, then not again on that network for 30 minutes).
 - **D04, D06:** clients that call `requestKeyframe`, `getVideoEncoderParams` or `setVideoEncoderParams` get
   "method not found" from stock firmware; the BlitzKVM app then falls back to the stream quality factor.
+- **D23:** stock firmware's MCP tools ignore `layout`, `system` and `seconds` instead of refusing them, so text is typed
+  with the saved layout and a key is pressed once.
+- **D24:** without `tokenProof`, BlitzKVM's agent bridge doesn't send a token over plain HTTP; agents then need the
+  tailnet address or HTTPS.

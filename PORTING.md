@@ -34,7 +34,7 @@ doesn't run as a device there: the stub backend (`cgo_other.go`) refuses to star
 | **USB controller** | `internal/usbgadget/udc.go` (the RV1106's path), `consts.go` (dwc3), `layout.go` (9 IN endpoints, two of them lossy) | No keyboard, mouse or media. Check the endpoint count first: it decides which functions fit together |
 | **Front display, backlight, serial console, watchdog** | `display.go`, `cgo/screen.c`, `serial.go`, `hw.go` | Optional, but the native process runs display and video together, so a backend without a display needs empty functions |
 | **Network** | `pkg/nmlite` configures `eth0` itself | On a distribution with its own network manager, one of the two has to go |
-| **Boot and rollback** | `/userdata/init.d`, the supervisor (`internal/supervisor`), `scripts/fork/install_guard.sh` | An install over the network can strand the device. A systemd board needs a unit and a rollback of its own |
+| **Boot and rollback** | `/userdata/init.d`, the supervisor (`cmd/main.go`), `scripts/fork/install_guard.sh` | An install over the network can strand the device. A systemd board needs a unit and a rollback of its own |
 
 The host link (D17), the approval broker (D20), HID-RPC, sessions, security (D15) and the web UI don't depend on the
 board, apart from the USB functions and a screen grab (`VideoGrabFrame`, YUYV).
